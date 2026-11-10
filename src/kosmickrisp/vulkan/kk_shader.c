@@ -1332,6 +1332,11 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       .mem_ctx = NULL,
       .disabled_workarounds = pdev->settings.disabled_workarounds,
    };
+   /* KK_WORKAROUND_19 Only the stage that feeds geometry and the geometry
+    * programs (kk_compile_gs_compute) are dispatched through the buggy Metal
+    * entry point. */
+   if (!before_gs)
+      translate_options.disabled_workarounds |= BITFIELD64_BIT(19);
    if (nir->info.stage != MESA_SHADER_FRAGMENT &&
        pdev->settings.vertex_compute_workaround_6)
       translate_options.disabled_workarounds &= ~BITFIELD64_BIT(6);

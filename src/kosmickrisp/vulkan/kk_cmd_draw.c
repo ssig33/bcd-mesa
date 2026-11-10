@@ -2133,6 +2133,7 @@ kk_launch_gs(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
              enum mesa_prim in_prim)
 {
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
    struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
@@ -2288,6 +2289,10 @@ kk_launch_gs(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
 
    mtl_compute_encoder *enc = cs_get_compute(cmd);
    const struct mtl_size local_size = {64, 1, 1};
+
+   /* KK_WORKAROUND_19 */
+   if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19)))
+      mtl_set_threadgroup_memory_length(enc, 16u, 0u);
 
    mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
                                     MTL_STAGE_DISPATCH);
