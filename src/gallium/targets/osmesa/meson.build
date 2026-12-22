@@ -39,6 +39,9 @@ libosmesa = shared_library(
   ],
   dependencies : [
     dep_ws2_32, dep_thread, dep_clock, dep_unwind, driver_swrast, idep_mesautil,
+    # Madeira: link Zink too, so GALLIUM_DRIVER=zink selects it at runtime;
+    # Zink reads its options through driconf (xmlconfig).
+    driver_zink, idep_xmlconfig,
   ],
   name_prefix : host_machine.system() == 'windows' ? '' : [],  # otherwise mingw will create libosmesa.dll
   soversion : host_machine.system() == 'windows' ? '' : '8',
