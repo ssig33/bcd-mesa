@@ -259,7 +259,7 @@ draw(struct zink_context *ctx,
 
 template <zink_dynamic_state DYNAMIC_STATE, bool BATCH_CHANGED>
 static bool
-update_gfx_pipeline(struct zink_context *ctx, struct zink_batch_state *bs, enum mesa_prim mode)
+update_gfx_pipeline(struct zink_context *ctx, struct zink_batch_state *bs, enum mesa_prim mode, bool *no_pipeline)
 {
    VkPipeline prev_pipeline = ctx->gfx_pipeline_state.pipeline;
    const struct zink_screen *screen = zink_screen(ctx->base.screen);
@@ -275,6 +275,19 @@ update_gfx_pipeline(struct zink_context *ctx, struct zink_batch_state *bs, enum 
          pipeline = zink_get_gfx_pipeline<DYNAMIC_STATE, true>(ctx, ctx->curr_program, &ctx->gfx_pipeline_state, mode);
       else
          pipeline = zink_get_gfx_pipeline<DYNAMIC_STATE, false>(ctx, ctx->curr_program, &ctx->gfx_pipeline_state, mode);
+   }
+   *no_pipeline = false;
+   if (!pipeline && !screen->info.have_EXT_shader_object) {
+      /* Madeira: the pipeline failed to compile (MoltenVK rejects some shader
+       * interfaces) and there are no shader objects to fall back to --
+       * vkCmdBindShadersEXT is NULL. Drop the draw instead of calling it. */
+      static bool warned;
+      if (!warned) {
+         warned = true;
+         mesa_loge("ZINK: no pipeline for a draw and no VK_EXT_shader_object; skipping such draws");
+      }
+      *no_pipeline = true;
+      return false;
    }
    if (pipeline) {
       pipeline_changed = prev_pipeline != pipeline;
@@ -525,7 +538,10 @@ zink_draw(struct pipe_context *pctx,
    if (have_streamout && ctx->dirty_so_targets)
       zink_emit_stream_output_targets(pctx);
 
-   bool pipeline_changed = update_gfx_pipeline<DYNAMIC_STATE, BATCH_CHANGED>(ctx, bs, mode);
+   bool no_pipeline;
+   bool pipeline_changed = update_gfx_pipeline<DYNAMIC_STATE, BATCH_CHANGED>(ctx, bs, mode, &no_pipeline);
+   if (unlikely(no_pipeline))
+      return;
 
    if (BATCH_CHANGED || ctx->vp_state_changed || (DYNAMIC_STATE == ZINK_NO_DYNAMIC_STATE && pipeline_changed)) {
       VkViewport viewports[PIPE_MAX_VIEWPORTS];
