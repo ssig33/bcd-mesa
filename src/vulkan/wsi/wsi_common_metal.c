@@ -19,6 +19,20 @@
 #include "vulkan/vulkan_core.h"
 
 #include <assert.h>
+#include <stdio.h>
+#include <stdatomic.h>
+
+/* Bounded tracing of presents: what reaches the screen and what waits for
+ * it. The first KK_WSI_TRACE events of each kind go to stderr. */
+#define KK_WSI_TRACE 40
+static atomic_uint kk_wsi_trace_n[4];
+#define kk_wsi_trace(kind, ...)                                               \
+   do {                                                                       \
+      if (atomic_fetch_add(&kk_wsi_trace_n[kind], 1) < KK_WSI_TRACE) {        \
+         fprintf(stderr, "[kk-wsi] " __VA_ARGS__);                            \
+         fflush(stderr);                                                      \
+      }                                                                       \
+   } while (0)
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -683,6 +697,7 @@ wsi_metal_present_complete(void *present_info_ptr, uint64_t present_id)
 {
    struct wsi_metal_present_info *present_info = present_info_ptr;
 
+   kk_wsi_trace(0, "presented id=%llu\n", (unsigned long long)present_id);
    mtx_lock(&present_info->mutex);
    if (present_id > present_info->present_id) {
       present_info->present_id = present_id;
@@ -727,6 +742,9 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
    uint32_t width = 0u, height = 0u;
    wsi_metal_layer_size(chain->surface->pLayer, &width, &height);
    bool is_optimal = (width == chain->extent.width && height == chain->extent.height);
+   kk_wsi_trace(1, "present image=%u id=%llu wait=%d layer=%ux%u chain=%ux%u\n", image_index,
+                (unsigned long long)present_id, present_id && wsi_chain->present_wait_enabled,
+                width, height, chain->extent.width, chain->extent.height);
    return is_optimal ? VK_SUCCESS : VK_SUBOPTIMAL_KHR;
 }
 
@@ -746,10 +764,24 @@ wsi_metal_swapchain_wait_for_present(struct wsi_swapchain *wsi_chain,
 
    /* Need to observe that the swapchain semaphore has been unsignalled,
     * as this is guaranteed when a present is complete. */
+   kk_wsi_trace(2, "wait_for_present id=%llu timeout=%llu\n", (unsigned long long)waitValue,
+                (unsigned long long)timeout);
    VkResult result = wsi_swapchain_wait_for_present_semaphore(
       &chain->base, waitValue, timeout);
+   kk_wsi_trace(2, "wait_for_present id=%llu semaphore -> %d\n", (unsigned long long)waitValue, result);
    if (result != VK_SUCCESS)
       return result;
+
+   /* The presented handler is the only sign a drawable reached the display,
+    * and Core Animation does not call it for every drawable (one it drops,
+    * or one presented to a layer that is not composited). Once the GPU work
+    * is done (the semaphore above), wait for it at most a few frames, so a
+    * missed handler cannot hold a caller that waits with no timeout (DXVK's
+    * frame thread, and a swapchain recreation behind it) for good. */
+   const uint64_t handler_grace_ns = 100000000ull;
+   bool grace = timeout > handler_grace_ns;
+   if (grace)
+      abs_timeout = os_time_get_absolute_timeout(handler_grace_ns);
 
    timespec_from_nsec(&abs_timespec, abs_timeout);
 
@@ -759,7 +791,10 @@ wsi_metal_swapchain_wait_for_present(struct wsi_swapchain *wsi_chain,
                                           &present_info->mutex,
                                           &abs_timespec);
       if (ret == thrd_timedout) {
-         result = VK_TIMEOUT;
+         if (grace)
+            kk_wsi_trace(3, "no presented handler for id=%llu after the GPU finished; "
+                            "treating it as presented\n", (unsigned long long)waitValue);
+         result = grace ? VK_SUCCESS : VK_TIMEOUT;
          break;
       }
       if (ret != thrd_success) {
@@ -769,6 +804,7 @@ wsi_metal_swapchain_wait_for_present(struct wsi_swapchain *wsi_chain,
    }
 
    mtx_unlock(&present_info->mutex);
+   kk_wsi_trace(2, "wait_for_present id=%llu -> %d\n", (unsigned long long)waitValue, result);
    return result;
 }
 

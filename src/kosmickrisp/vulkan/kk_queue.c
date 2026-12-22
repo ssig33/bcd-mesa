@@ -6,6 +6,8 @@
  */
 
 #include "kk_queue.h"
+
+#include <stdio.h>
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
 #include "kk_device.h"
@@ -43,6 +45,14 @@ kk_queue_release_cmd_buffer_locked(struct kk_queue *queue,
 static void
 check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
 {
+   static unsigned traced;
+   if (traced < 40 || data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
+      traced++;
+      fprintf(stderr, "[kk-queue] commit done error=%d gpu=%.3f ms %s\n", (int)data->error,
+              (data->gpu_end - data->gpu_start) * 1000.0,
+              data->error_message ? data->error_message : "");
+      fflush(stderr);
+   }
    if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
       vk_device_set_lost(
          &dev->vk, "Command queue error: %s, with message \"%s\"",
