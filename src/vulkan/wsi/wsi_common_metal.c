@@ -954,7 +954,15 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
     * be blitting to the drawable, which means rendering, we can
     * set the framebuffer only usage.
     */
+#if TARGET_OS_IPHONE
+   /* On iOS an opaque layer presents fine through Metal 4, and a layer that
+    * is not opaque is always composited: the display cannot scan it out
+    * directly (Metal HUD: "Composited" rather than "Direct"), which costs a
+    * compositor pass and a frame of latency on every present. */
+   const bool layer_opaque = opaque_composition;
+#else
    const bool layer_opaque = opaque_composition && wsi_device->sw;
+#endif
    const bool framebuffer_only = !wsi_device->sw;
 
    VkResult result = wsi_metal_layer_configure(metal_surface->pLayer,
