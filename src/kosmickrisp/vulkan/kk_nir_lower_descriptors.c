@@ -823,6 +823,16 @@ lower_poly(struct nir_builder *b, nir_intrinsic_instr *intrin, void *data)
       return lower_sysval_to_per_draw(b, intrin, tess_params);
    case nir_intrinsic_load_index_size_poly:
       return lower_sysval_to_per_draw(b, intrin, index_size);
+   case nir_intrinsic_load_geometry_param_buffer_poly:
+      return lower_sysval_to_per_draw(b, intrin, geometry_params);
+   case nir_intrinsic_load_provoking_last:
+      return lower_sysval_to_per_draw(b, intrin, provoking_last);
+   case nir_intrinsic_load_rasterization_stream:
+      /* Only stream 0 is rasterized: there is no transform feedback. */
+      b->cursor = nir_instr_remove(&intrin->instr);
+      nir_def_rewrite_uses(&intrin->def,
+                           nir_imm_intN_t(b, 0, intrin->def.bit_size));
+      return true;
    case nir_intrinsic_load_first_vertex:
       /* Lower only compute shaders */
       if (*(bool *)data) {

@@ -229,6 +229,11 @@ enum mtl_winding {
    MTL_WINDING_COUNTER_CLOCKWISE = 1,
 };
 
+enum mtl_triangle_fill_mode {
+   MTL_TRIANGLE_FILL_MODE_FILL = 0,
+   MTL_TRIANGLE_FILL_MODE_LINES = 1,
+};
+
 enum mtl_cull_mode {
    MTL_CULL_MODE_NONE = 0,
    MTL_CULL_MODE_FRONT = 1,

@@ -233,6 +233,8 @@ kk_get_device_features(
       .dualSrcBlend = true,
       .fragmentStoresAndAtomics = true,
       .fullDrawIndexUint32 = true,
+      .fillModeNonSolid = true,
+      .geometryShader = true,
       .imageCubeArray = true,
       .independentBlend = true,
       .inheritedQueries = true,

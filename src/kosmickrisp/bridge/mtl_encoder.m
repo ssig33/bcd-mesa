@@ -264,6 +264,16 @@ mtl_dispatch_threadgroups_with_indirect_buffer(mtl_compute_encoder *encoder,
    }
 }
 
+void
+mtl_dispatch_threads_with_indirect_buffer(mtl_compute_encoder *encoder,
+                                          uint64_t addr)
+{
+   @autoreleasepool {
+      id<MTL4ComputeCommandEncoder> enc = (id<MTL4ComputeCommandEncoder>)encoder;
+      [enc dispatchThreadsWithIndirectBuffer:addr];
+   }
+}
+
 /* MTLRenderEncoder */
 
 /* Encoder commands */
@@ -329,6 +339,16 @@ mtl_set_stencil_references(mtl_render_encoder *encoder, uint32_t front,
    @autoreleasepool {
       id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
       [enc setStencilFrontReferenceValue:front backReferenceValue:back];
+   }
+}
+
+void
+mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
+                           enum mtl_triangle_fill_mode mode)
+{
+   @autoreleasepool {
+      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
+      [enc setTriangleFillMode:(MTLTriangleFillMode)mode];
    }
 }
 

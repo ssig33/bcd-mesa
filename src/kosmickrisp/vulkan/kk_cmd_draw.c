@@ -833,6 +833,17 @@ kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
    }
 }
 
+/* Whether the bound pipeline runs a geometry shader: the application's, or
+ * the one emulating VK_POLYGON_MODE_POINT. Pipelines are monolithic, so the
+ * vertex shader knows. */
+static bool
+kk_pipeline_has_gs(struct kk_cmd_buffer *cmd)
+{
+   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   return vs && (vs->info.vs.additional_stages_bits &
+                 BITFIELD_BIT(MESA_SHADER_GEOMETRY));
+}
+
 static bool
 is_primitive_culled(VkPrimitiveTopology topology)
 {
@@ -1130,7 +1141,10 @@ static uint64_t
 kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
                         const struct kk_draw_data *data)
 {
-   const uint32_t wg_size[3] = {1, 1, 1};
+   /* The workgroup size is only read when a geometry shader dispatches the
+    * vertex (or tess eval) shader through params.grid; it matches the size the
+    * pre-render pipelines are compiled with. */
+   const uint32_t wg_size[3] = {64, 1, 1};
 
    struct poly_vertex_params params;
    poly_vertex_params_init(&params, 0, wg_size);
@@ -1282,11 +1296,19 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
       }
    }
 
-   if (IS_DIRTY(RS_CULL_MODE) || IS_DIRTY(IA_PRIMITIVE_TOPOLOGY)) {
-      /* Only disable rendering if primitive type is culled. */
+   if (IS_DIRTY(RS_CULL_MODE) || IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
+       IS_SHADER_DIRTY(VERTEX) || IS_SHADER_DIRTY(GEOMETRY)) {
+      /* Only disable rendering if primitive type is culled. With a geometry
+       * shader, that is the type it outputs. */
+      struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+      bool culled = is_primitive_culled(dyn->ia.primitive_topology);
+      if (kk_pipeline_has_gs(cmd)) {
+         enum mesa_prim out = vs->info.vs.gs.mode;
+         culled = out != MESA_PRIM_POINTS && out != MESA_PRIM_LINES &&
+                  out != MESA_PRIM_LINE_STRIP;
+      }
       gfx->is_cull_front_and_back =
-         dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK &&
-         is_primitive_culled(dyn->ia.primitive_topology);
+         dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK && culled;
       if (gfx->is_cull_front_and_back) {
          set_empty_scissor(enc);
       } else {
@@ -1321,6 +1343,15 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
       mtl_set_front_face_winding(enc, front_face_ccw
                                          ? MTL_WINDING_COUNTER_CLOCKWISE
                                          : MTL_WINDING_CLOCKWISE);
+   }
+
+   /* Metal draws triangle edges natively. VK_POLYGON_MODE_POINT is a
+    * geometry shader built into the pipeline, which rasterizes points. */
+   if (IS_DIRTY(RS_POLYGON_MODE)) {
+      mtl_set_triangle_fill_mode(enc,
+                                 dyn->rs.polygon_mode == VK_POLYGON_MODE_LINE
+                                    ? MTL_TRIANGLE_FILL_MODE_LINES
+                                    : MTL_TRIANGLE_FILL_MODE_FILL);
    }
 
    if (IS_DIRTY(RS_DEPTH_BIAS_FACTORS) || IS_DIRTY(RS_DEPTH_BIAS_ENABLE)) {
@@ -1634,6 +1665,11 @@ build_per_draw_upload_mask(struct kk_cmd_buffer *cmd)
       mask |= BITFIELD_BIT(MESA_SHADER_TESS_EVAL);
    }
 
+   /* So will a geometry shader. */
+   if (kk_pipeline_has_gs(cmd)) {
+      mask |= BITFIELD_BIT(MESA_SHADER_GEOMETRY);
+   }
+
    struct kk_shader *fragment = cmd->state.shaders[MESA_SHADER_FRAGMENT];
    if (fragment && fragment->info.uses_per_draw_data) {
       mask |= BITFIELD_BIT(MESA_SHADER_FRAGMENT);
@@ -1839,6 +1875,13 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    if (tess)
       return false;
 
+   /* A geometry shader assembles its input primitives in software (poly),
+    * which handles every topology, index size and the provoking vertex, and
+    * bounds its index reads. It has no primitive restart, so only restart
+    * needs unrolling. */
+   if (kk_pipeline_has_gs(cmd))
+      return data->restart && data->indexed;
+
    /* Metal does not support triangle fans */
    if (data->prim == MESA_PRIM_TRIANGLE_FAN)
       return true;
@@ -1882,17 +1925,63 @@ upload_base_instance(struct kk_cmd_buffer *cmd, const struct kk_draw_data *data)
    }
 }
 
+/* Uploads gfx->per_draw_data and binds it for the following draws and
+ * dispatches. */
+static void
+kk_bind_per_draw_data(struct kk_cmd_buffer *cmd)
+{
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   struct kk_ptr shader_data_gpu =
+      kk_pool_upload(cmd, &gfx->per_draw_data, sizeof(gfx->per_draw_data), 8u);
+   if (unlikely(!shader_data_gpu.gpu))
+      return;
+
+   mtl_set_address(cmd->argument_table, shader_data_gpu.gpu, 2u);
+}
+
 /* Prepares emulation data for stages like tessellation. It also upload system
  * values not present in Metal such as drawID. */
 static void
 kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
-                        uint32_t draw_id, const struct kk_draw_data *draw)
+                        uint32_t draw_id, const struct kk_draw_data *draw,
+                        bool provoking_last)
 {
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    gfx->per_draw_data.draw_id = draw_id;
+   gfx->per_draw_data.provoking_last = provoking_last;
+   gfx->per_draw_data.geometry_params = 0u;
 
-   /* Prepare emulation data for tessellation. */
+   /* Culling state for the VK_POLYGON_MODE_POINT geometry shader, derived as
+    * kk_flush_dynamic_state derives Metal's. */
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   bool front_ccw = dyn->rs.front_face != VK_FRONT_FACE_CLOCKWISE;
+   if (cmd->state.shaders[MESA_SHADER_TESS_EVAL]) {
+      front_ccw ^= gfx->tess.info.ccw;
+      front_ccw ^=
+         dyn->ts.domain_origin == VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT;
+   }
+   gfx->per_draw_data.point_fill_cull =
+      ((dyn->rs.cull_mode & VK_CULL_MODE_FRONT_BIT) ? KK_POINT_FILL_CULL_FRONT
+                                                    : 0u) |
+      ((dyn->rs.cull_mode & VK_CULL_MODE_BACK_BIT) ? KK_POINT_FILL_CULL_BACK
+                                                   : 0u) |
+      (front_ccw ? KK_POINT_FILL_FRONT_CCW : 0u) |
+      (dyn->vp.viewport_count && dyn->vp.viewports[0].height < 0.0f
+          ? KK_POINT_FILL_Y_FLIPPED
+          : 0u);
+
+   /* Prepare emulation data for tessellation, or for the vertex shader that
+    * feeds a geometry shader. The geometry parameters themselves are uploaded
+    * by kk_launch_gs, which knows the input primitive. */
    bool tess = upload_mask & BITFIELD_BIT(MESA_SHADER_TESS_EVAL);
+   bool gs = upload_mask & BITFIELD_BIT(MESA_SHADER_GEOMETRY);
+   if (gs && !tess) {
+      gfx->per_draw_data.index_size = draw->index.el_size_B;
+      gfx->per_draw_data.base_vertex_addr = upload_base_vertex(cmd, draw);
+      gfx->per_draw_data.base_instance_addr = upload_base_instance(cmd, draw);
+      gfx->per_draw_data.vertex_params = kk_upload_vertex_params(cmd, draw);
+   }
    if (tess) {
       gfx->per_draw_data.index_size = draw->index.el_size_B;
       gfx->per_draw_data.base_vertex_addr = upload_base_vertex(cmd, draw);
@@ -1906,12 +1995,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
       }
    }
 
-   struct kk_ptr shader_data_gpu =
-      kk_pool_upload(cmd, &gfx->per_draw_data, sizeof(gfx->per_draw_data), 8u);
-   if (unlikely(!shader_data_gpu.gpu))
-      return;
-
-   mtl_set_address(cmd->argument_table, shader_data_gpu.gpu, 2u);
+   kk_bind_per_draw_data(cmd);
 }
 
 static void
@@ -1920,6 +2004,8 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
 {
    if (grid.mode == KK_GRID_DIRECT)
       mtl_dispatch_threads(enc, grid.size, local_size);
+   else if (grid.mode == KK_GRID_INDIRECT_THREADS)
+      mtl_dispatch_threads_with_indirect_buffer(enc, grid.addr);
    else
       mtl_dispatch_threadgroups_with_indirect_buffer(enc, grid.addr,
                                                      local_size);
@@ -2016,16 +2102,178 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
    return draw;
 }
 
+/* Runs the stage before the geometry shader (vertex or tess eval, as compute)
+ * and the geometry shader (as compute), then returns the draw that rasterizes
+ * what the geometry shader wrote, with its rasterization shader as the vertex
+ * function. Follows honeykrisp's hk_launch_gs_prerast, without the count and
+ * pre-GS programs, which only transform feedback and statistics queries need.
+ *
+ * in_prim is the primitive type the geometry shader reads: the draw's, or the
+ * tessellator's output.
+ */
+static struct kk_draw_data
+kk_launch_gs(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+             enum mesa_prim in_prim)
+{
+   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+   const struct poly_gs_info *gsi = &vs->info.vs.gs;
+   bool indirect = kk_grid_is_indirect(draw.grid);
+
+   /* The stage before the geometry shader: with tessellation that is the tess
+    * eval shader, run as compute over the tessellator's indices, whose outputs
+    * need vertex params of their own. */
+   uint64_t prev_outputs = vs->info.vs.outputs_written;
+   mtl_compute_pipeline_state *prev_pipeline = vs->pipeline.gfx.pre_render[0];
+   if (tes) {
+      prev_outputs = tes->info.tess.tes_outputs_written;
+      prev_pipeline = vs->pipeline.gfx.pre_render[2];
+
+      const uint32_t wg_size[3] = {64, 1, 1};
+      struct poly_vertex_params vp;
+      poly_vertex_params_init(&vp, prev_outputs, wg_size);
+      gfx->per_draw_data.vertex_params =
+         kk_pool_upload(cmd, &vp, sizeof(vp), 8).gpu;
+      gfx->per_draw_data.vertex_outputs = prev_outputs;
+      /* Tess eval reads its vertex from the tessellator's index buffer
+       * itself (poly_load_tes_index); no software index pull. */
+      gfx->per_draw_data.index_size = 0u;
+      /* The tessellator emits its own winding, first vertex provoking. */
+      gfx->per_draw_data.provoking_last = false;
+   }
+
+   const uint32_t wg_size[3] = {64, 1, 1};
+   struct poly_geometry_params params;
+   poly_geometry_params_init(&params, in_prim, wg_size);
+   params.count_buffer_stride = gsi->count_words * 4;
+
+   uint32_t index_count = 0u, instance_count = 0u;
+   if (!indirect) {
+      poly_geometry_params_set_draw(&params, in_prim, gsi->shape,
+                                    gsi->max_indices, draw.grid.size.x,
+                                    draw.grid.size.y);
+      index_count = params.draw.index_count;
+      instance_count = params.draw.instance_count;
+
+      if (gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED && index_count) {
+         struct kk_ptr ib = kk_pool_alloc(cmd, index_count * 4u, 4u);
+         params.output_index_buffer = ib.gpu;
+         draw.index.gpu.addr = ib.gpu;
+         draw.index.gpu.range = index_count * 4u;
+      }
+   } else if (gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
+      /* The setup kernel allocates the index buffer from the heap and puts its
+       * first index in params.draw. */
+      kk_heap(cmd);
+      draw.index.gpu.addr = dev->heap->gpu + sizeof(struct poly_heap);
+      draw.index.gpu.range = dev->heap->size_B - sizeof(struct poly_heap);
+   }
+
+   if (gsi->shape == POLY_GS_SHAPE_STATIC_INDEXED) {
+      /* poly stores the static topology as bytes; Metal has no 8-bit
+       * indices. */
+      uint32_t indices[ARRAY_SIZE(gsi->topology)];
+      for (uint32_t i = 0; i < gsi->max_indices; ++i)
+         indices[i] = gsi->topology[i];
+      struct kk_ptr ib = kk_pool_upload(cmd, indices,
+                                        MAX2(gsi->max_indices, 1u) * 4u, 4u);
+      draw.index.gpu.addr = ib.gpu;
+      draw.index.gpu.range = MAX2(gsi->max_indices, 1u) * 4u;
+   }
+
+   struct kk_ptr params_gpu = kk_pool_upload(cmd, &params, sizeof(params), 8u);
+   if (unlikely(!params_gpu.gpu))
+      return (struct kk_draw_data){.grid = kk_grid_1d(0u)};
+   gfx->per_draw_data.geometry_params = params_gpu.gpu;
+   kk_bind_per_draw_data(cmd);
+
+   struct kk_grid grid_vs, grid_gs;
+   if (indirect) {
+      struct libkk_gs_setup_indirect_args args = {
+         .draw = draw.grid.addr,
+         .vp = gfx->per_draw_data.vertex_params,
+         .p = params_gpu.gpu,
+         .heap = kk_heap(cmd),
+         .vs_outputs = prev_outputs,
+         .prim = in_prim,
+         .max_indices = gsi->max_indices,
+         .shape = gsi->shape,
+      };
+      if (!tes && draw.index.el_size_B) {
+         args.index_buffer = draw.index.gpu.addr;
+         args.index_size_B = draw.index.el_size_B;
+         args.index_buffer_range_el = draw.index.gpu.range /
+                                      draw.index.el_size_B;
+      }
+      libkk_gs_setup_indirect_struct(cmd, kk_grid_1d(1), true, args);
+
+      grid_vs = kk_grid_indirect_threads(
+         gfx->per_draw_data.vertex_params +
+         offsetof(struct poly_vertex_params, grid));
+      grid_gs = kk_grid_indirect_threads(
+         params_gpu.gpu + offsetof(struct poly_geometry_params, grid));
+   } else {
+      /* Metal validation rejects empty dispatches, and there is nothing to
+       * rasterize. */
+      if (draw.grid.size.x == 0u || draw.grid.size.y == 0u ||
+          params.grid[0] == 0u || index_count == 0u || instance_count == 0u)
+         return (struct kk_draw_data){.grid = kk_grid_1d(0u)};
+
+      grid_vs = kk_grid_2d(draw.grid.size.x, draw.grid.size.y);
+      grid_gs = kk_grid_2d(params.grid[0], params.grid[1]);
+   }
+
+   mtl_compute_encoder *enc = cs_get_compute(cmd);
+   const struct mtl_size local_size = {64, 1, 1};
+
+   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
+                                    MTL_STAGE_DISPATCH);
+   mtl_compute_set_pipeline_state(enc, prev_pipeline);
+   kk_dispatch_compute(enc, grid_vs, local_size);
+
+   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
+                                    MTL_STAGE_DISPATCH);
+   mtl_compute_set_pipeline_state(enc, vs->pipeline.gfx.gs);
+   kk_dispatch_compute(enc, grid_gs, local_size);
+
+   /* Rasterize. The rasterization shader finds its output vertex from the
+    * vertex and instance IDs; the draw has no base vertex or instance. */
+   struct kk_draw_data rast = {
+      .primitive_type = mesa_prim_to_mtl_primitive_type(gsi->mode),
+   };
+
+   if (poly_gs_indexed(gsi->shape)) {
+      rast.index.gpu = draw.index.gpu;
+      rast.index.el_size_B = 4u;
+   }
+
+   if (indirect) {
+      rast.grid = kk_grid_indirect(params_gpu.gpu +
+                                   offsetof(struct poly_geometry_params, draw));
+   } else {
+      rast.grid = kk_grid_3d(index_count, instance_count, 0u);
+   }
+
+   return rast;
+}
+
 /* Get modifiable per draw data. */
 static struct kk_draw_data
 build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
                 uint32_t draw_id)
 {
-   bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+   /* With tessellation or a geometry shader, the input primitive is
+    * assembled in software (which also handles adjacency) and the draw's
+    * primitive type is set when the emulation returns the final draw. */
+   bool emulated = cmd->state.shaders[MESA_SHADER_TESS_EVAL] ||
+                   kk_pipeline_has_gs(cmd);
    struct kk_draw_data draw = {
       .index.gpu = data->index_buffer,
       .index.el_size_B = data->index_buffer_el_size_B,
-      .primitive_type = tess ? 0u : mesa_prim_to_mtl_primitive_type(data->prim),
+      .primitive_type =
+         emulated ? 0u : mesa_prim_to_mtl_primitive_type(data->prim),
    };
 
    if (data->indirect) {
@@ -2071,6 +2319,7 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       return;
 
    bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+   bool gs = kk_pipeline_has_gs(cmd);
 
    /* Unroll geometry. Skip draw if we fail. */
    if (requires_unroll(cmd, data) && !kk_unroll_geometry(cmd, data))
@@ -2080,10 +2329,16 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
 
       if (data->upload_mask)
-         kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw_data);
+         kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw_data,
+                                 !data->flatshade_first);
 
       if (tess)
          draw_data = kk_launch_tess(cmd, draw_data);
+
+      if (gs)
+         draw_data = kk_launch_gs(cmd, draw_data,
+                                  tess ? cmd->state.gfx.tess.prim
+                                       : data->prim);
 
       /* TODO_KOSMICKRISP Remove this once unroll, tess and any compute does not
        * split render pass */

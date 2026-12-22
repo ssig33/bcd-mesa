@@ -87,6 +87,17 @@ struct kk_per_draw_data {
 
    uint64_t base_vertex_addr;
    uint64_t base_instance_addr;
+
+   /* Address of the geometry param buffer if a geometry shader is used, else
+    * 0 */
+   uint64_t geometry_params;
+
+   /* 1 if the last vertex of a primitive is its provoking vertex. The
+    * geometry shader's input assembly orders strip vertices by it. */
+   uint32_t provoking_last;
+
+   /* KK_POINT_FILL_* bits, for VK_POLYGON_MODE_POINT emulation */
+   uint32_t point_fill_cull;
 };
 
 struct kk_attachment {
@@ -351,7 +362,11 @@ bool kk_attachment_do_renderpass_resolve(const struct kk_attachment *attachment,
 
 enum kk_grid_mode {
    KK_GRID_DIRECT = 0u,
+   /* addr holds threadgroups per grid (MTLDispatchThreadgroupsIndirectArguments) */
    KK_GRID_INDIRECT,
+   /* addr holds threads per grid, then threads per threadgroup
+    * (MTLDispatchThreadsIndirectArguments): poly's "indirect local" grids */
+   KK_GRID_INDIRECT_THREADS,
 };
 struct kk_grid {
    enum kk_grid_mode mode;
@@ -391,10 +406,19 @@ kk_grid_indirect(uint64_t addr)
    };
 }
 
+static struct kk_grid
+kk_grid_indirect_threads(uint64_t addr)
+{
+   return (struct kk_grid){
+      .mode = KK_GRID_INDIRECT_THREADS,
+      .addr = addr,
+   };
+}
+
 static bool
 kk_grid_is_indirect(struct kk_grid grid)
 {
-   return grid.mode == KK_GRID_INDIRECT;
+   return grid.mode != KK_GRID_DIRECT;
 }
 
 void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
