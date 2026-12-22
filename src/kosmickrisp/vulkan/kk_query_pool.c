@@ -41,6 +41,11 @@ kk_reports_per_query(struct kk_query_pool *pool)
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
       /* Primitives written, primitives needed */
       return 2;
+   case VK_QUERY_TYPE_PIPELINE_STATISTICS:
+      /* One per counter. Metal has no statistics counters and the device
+       * reports no pipelineStatisticsQuery; a pool is accepted for
+       * applications that create one anyway, and every counter stays 0. */
+      return util_bitcount(pool->vk.pipeline_statistics);
    default:
       UNREACHABLE("Unsupported query type");
    }
@@ -70,6 +75,12 @@ static inline bool
 kk_pool_is_ts(struct kk_query_pool *pool)
 {
    return pool->vk.query_type == VK_QUERY_TYPE_TIMESTAMP;
+}
+
+static inline bool
+kk_pool_is_ps(struct kk_query_pool *pool)
+{
+   return pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS;
 }
 
 /* Only occlusion queries remap their index, into the device's visibility
@@ -460,6 +471,11 @@ kk_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
       return;
    }
 
+   /* Pipeline statistics count nothing: the reports keep the zeros of the
+    * last reset, and the end makes them available. */
+   if (kk_pool_is_ps(pool))
+      return;
+
    cmd->state.gfx.occlusion.mode = flags & VK_QUERY_CONTROL_PRECISE_BIT
                                       ? MTL_VISIBILITY_RESULT_MODE_COUNTING
                                       : MTL_VISIBILITY_RESULT_MODE_BOOLEAN;
@@ -478,7 +494,7 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
    if (pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
       assert(index < ARRAY_SIZE(cmd->state.gfx.xfb.query));
       cmd->state.gfx.xfb.query[index] = 0u;
-   } else {
+   } else if (!kk_pool_is_ps(pool)) {
       cmd->state.gfx.occlusion.mode = MTL_VISIBILITY_RESULT_MODE_DISABLED;
       cmd->state.gfx.dirty |= KK_DIRTY_OCCLUSION;
    }
