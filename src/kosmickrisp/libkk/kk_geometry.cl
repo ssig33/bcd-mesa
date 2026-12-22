@@ -26,6 +26,19 @@ libkk_prefix_sum_tess(global struct poly_tess_params *p)
 
    /* The last element of an inclusive prefix sum is the total sum */
    uint total = p->nr_patches > 0 ? p->counts[p->nr_patches - 1] : 0;
+   global uint32_t *desc = p->out_draws;
+
+   /* Playport (PLA-880): the index buffer and every patch's points fit, or
+    * the draw draws nothing and its tessellation pass writes nothing (a null
+    * index buffer, libkk_tess_*) */
+   uint64_t want_B = poly_tess_heap_bytes(total, p->nr_patches);
+   if (!poly_heap_fits(p->heap->bottom, p->heap->size, want_B)) {
+      poly_heap_mark_overflow(p->heap, want_B);
+      p->index_buffer = 0;
+      for (uint i = 0; i < 5; i++)
+         desc[i] = 0;
+      return;
+   }
 
    /* Allocate 4-byte indices */
    uint32_t elsize_B = sizeof(uint32_t);
@@ -34,7 +47,6 @@ libkk_prefix_sum_tess(global struct poly_tess_params *p)
    p->index_buffer = (global uint32_t *)(((uintptr_t)p->heap->base) + alloc_B);
 
    /* ...and now we can generate the API indexed draw */
-   global uint32_t *desc = p->out_draws;
 
    desc[0] = total;              /* count */
    desc[1] = 1;                  /* instance_count */

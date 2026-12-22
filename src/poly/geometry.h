@@ -115,7 +115,40 @@ struct poly_heap {
 static_assert(sizeof(struct poly_heap) == 4 * 4,
               "struct poly_heap must be 4 words");
 
+/* Playport (PLA-880): poly_heap_alloc_offs cannot fail. A heap overflow is a
+ * printf and an abort, which KosmicKrisp's MSL makes a plain return, so the
+ * kernel's outputs (an indirect draw, grid sizes, an index buffer address)
+ * keep whatever the memory held and the GPU then faults or hangs on them. A
+ * kernel that can drop its draw instead asks first whether its bytes fit,
+ * with each allocation rounded up to 16 bytes as poly_heap_alloc_offs does. */
+static inline bool
+poly_heap_fits(uint32_t bottom_B, uint32_t size_B, uint64_t want_B)
+{
+   return bottom_B <= size_B && want_B <= (uint64_t)(size_B - bottom_B);
+}
+
+/* The most a tessellated draw takes from the heap once its index count is
+ * known: its index buffer (total_indices 4-byte indices, one allocation) and
+ * each patch's domain points (8 bytes each, one allocation a patch). A patch
+ * has no more points than indices: every point the tessellator emits is a
+ * vertex of one of its triangles, lines or points. */
+static inline uint64_t
+poly_tess_heap_bytes(uint32_t total_indices, uint32_t nr_patches)
+{
+   return (uint64_t)total_indices * (4u + 8u) + 16u * ((uint64_t)nr_patches + 1u);
+}
+
 #ifdef __OPENCL_VERSION__
+/* Playport (PLA-880): an allocation that did not fit still moves bottom past
+ * the end, so the heap shows that it overflowed (MESA_KK_DEBUG=fault reads
+ * bottom before each reset), while its caller writes nothing */
+static inline void
+poly_heap_mark_overflow(global struct poly_heap *heap, uint64_t want_B)
+{
+   uint add = (uint)min(want_B, (uint64_t)heap->size) + 16u;
+   atomic_fetch_add((volatile atomic_uint *)(&heap->bottom), add);
+}
+
 static inline uint
 poly_heap_alloc_offs(global struct poly_heap *heap, uint size_B)
 {
@@ -633,6 +666,19 @@ poly_gs_setup_indirect_inner(uint64_t index_buffer, uint vertex_count,
    /* We need to allocate VS and GS count buffers, do so now */
    uint vertex_buffer_size =
       poly_tcs_in_size(vertex_count * instance_count, vs_outputs);
+
+   /* Playport (PLA-880): all of them fit, or the draw runs nothing */
+   uint64_t want_B = align64((uint64_t)vertex_buffer_size, 16u);
+   if (is_prefix_summing)
+      want_B += align64((uint64_t)p->input_primitives * p->count_buffer_stride, 16u);
+   if (shape == POLY_GS_SHAPE_DYNAMIC_INDEXED)
+      want_B += align64((uint64_t)p->draw.index_count * 4u, 16u);
+   if (!poly_heap_fits(heap->bottom, heap->size, want_B)) {
+      poly_heap_mark_overflow(heap, want_B);
+      poly_vertex_params_set_draw(vp, 0, 0);
+      poly_geometry_params_set_draw(p, prim, shape, max_indices, 0, 0);
+      return;
+   }
 
    if (is_prefix_summing) {
       p->count_buffer = poly_heap_alloc(

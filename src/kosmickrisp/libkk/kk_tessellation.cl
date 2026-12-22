@@ -44,6 +44,20 @@ libkk_tess_setup_indirect(
    uint vb_size = poly_tcs_in_size(count * instance_count, vertex_outputs);
    alloc += vb_size;
 
+   /* Playport (PLA-880): the patches' buffers fit in the heap, or every
+    * grid is empty and the prefix sum sees no patches: the draw draws
+    * nothing */
+   uint64_t want_B = (uint64_t)unrolled_patches * (p->tcs_stride_el * 4u + 8u) +
+                     vb_size + 16u;
+   if (!poly_heap_fits(p->heap->bottom, p->heap->size, want_B)) {
+      poly_heap_mark_overflow(p->heap, want_B);
+      p->nr_patches = 0;
+      p->patches_per_instance = 0;
+      for (uint i = 0; i < 9; i++)
+         grids[i] = 0;
+      return;
+   }
+
    /* Allocate all patch calculations in one go */
    global uchar *blob = poly_heap_alloc(p->heap, alloc);
 

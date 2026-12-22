@@ -142,7 +142,16 @@ poly_setup_unroll_for_draw(global struct poly_heap *heap,
     * is the unrolled size when the input has no restarts.
     */
    uint max_prims = u_decomposed_prims_for_vertices(mode, in_draw[0]);
-   uint max_verts = max_prims * mesa_vertices_per_prim(mode);
+   uint64_t max_verts = (uint64_t)max_prims * mesa_vertices_per_prim(mode);
+
+   /* Playport (PLA-880): an index buffer that does not fit draws nothing */
+   uint64_t want_B = align64(max_verts * out_index_size_B, 16u);
+   if (!poly_heap_fits(heap->bottom, heap->size, want_B)) {
+      poly_heap_mark_overflow(heap, want_B);
+      for (uint i = 0; i < 5; i++)
+         out_draw[i] = 0;
+      return 0;
+   }
    uint alloc_size = max_verts * out_index_size_B;
 
    /* Allocate unrolled index buffer.
@@ -195,6 +204,10 @@ poly_unroll_geometry(global uint32_t *out_draw,
    } else {
       out_ptr = sub_group_broadcast(out_ptr, 0);
    }
+
+   /* Playport (PLA-880): no room in the heap; every lane leaves together */
+   if (!out_ptr)
+      return;
 
    uintptr_t in_ptr = (uintptr_t)(poly_index_buffer(
       index_buffer, index_buffer_range_el, in_draw[2], in_index_size_B));
