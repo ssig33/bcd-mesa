@@ -199,6 +199,8 @@ kk_nir_lower_descriptors(nir_shader *nir,
                          uint32_t set_layout_count,
                          struct vk_descriptor_set_layout *const *set_layouts);
 
+bool kk_nir_remove_undef_textures(nir_shader *nir);
+
 /* KK_WORKAROUND_18 */
 bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
 

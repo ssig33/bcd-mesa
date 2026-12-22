@@ -95,6 +95,10 @@ static void
 kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
                   UNUSED const struct vk_pipeline_robustness_state *rs)
 {
+   /* First, before the runtime lowers descriptor heaps (vk_pipeline.c,
+    * vk_shader.c) or anything reads a texture's descriptor. */
+   NIR_PASS(_, nir, kk_nir_remove_undef_textures);
+
    /* Gather info before preprocess_nir but after some general lowering, so
     * inputs_read and system_values_read are accurately set.
     */

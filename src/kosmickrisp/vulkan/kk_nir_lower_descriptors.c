@@ -522,6 +522,55 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
    }
 }
 
+/* Whether a texture or sampler deref is SPIR-V's OpUndef: a cast of an undef,
+ * not a chain from a descriptor variable. In Vulkan's SPIR-V an image or
+ * sampler has no other origin (none goes through OpPhi or OpSelect, none is a
+ * null constant). */
+static bool
+deref_is_undef(nir_deref_instr *deref)
+{
+   while (deref->deref_type != nir_deref_type_var) {
+      if (deref->deref_type == nir_deref_type_cast &&
+          nir_def_instr_type(deref->parent.ssa) == nir_instr_type_undef)
+         return true;
+      deref = nir_deref_instr_parent(deref);
+      if (deref == NULL)
+         return false;
+   }
+   return false;
+}
+
+static bool
+remove_undef_texture(nir_builder *b, nir_tex_instr *tex, UNUSED void *data)
+{
+   for (unsigned i = 0; i < tex->num_srcs; i++) {
+      if (tex->src[i].src_type != nir_tex_src_texture_deref &&
+          tex->src[i].src_type != nir_tex_src_sampler_deref)
+         continue;
+      nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
+      if (deref != NULL && deref_is_undef(deref)) {
+         b->cursor = nir_before_instr(&tex->instr);
+         nir_def_replace(&tex->def, nir_undef(b, tex->def.num_components,
+                                              tex->def.bit_size));
+         return true;
+      }
+   }
+   return false;
+}
+
+/* Sampling or querying an undefined image, or with an undefined sampler,
+ * gives an undefined result: the instruction goes, before anything looks for
+ * its descriptor. Left in, the runtime's descriptor heap lowering takes the
+ * undefined image for a heap pointer at offset 0, and lower_tex then aborts
+ * on the sampler deref beside it.
+ */
+bool
+kk_nir_remove_undef_textures(nir_shader *nir)
+{
+   return nir_shader_tex_pass(nir, remove_undef_texture,
+                              nir_metadata_control_flow, NULL);
+}
+
 static bool
 lower_tex(nir_builder *b, nir_tex_instr *tex,
           const struct lower_descriptors_ctx *ctx)
