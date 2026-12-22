@@ -22,6 +22,9 @@
 
 #include "vk_cmd_queue.h"
 
+/* madeira-bcd: src/vulkan/wsi/wsi_common_metal_vti.m (in the same library) */
+bool wsi_metal_vti_is_stand_in(void *drawable);
+
 struct kk_commit_data {
    struct kk_queue *queue;
    struct kk_cmd_buffer *cmd;
@@ -248,7 +251,14 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
       struct kk_cmd_buffer *cmd_buffer =
          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
 
-      if (cmd_buffer->drawable) {
+      /* madeira-bcd: a stand-in of the WSI's Apple frame interpolation
+       * (wsi_common_metal_vti.m) is a texture of its own, not a drawable: no
+       * drawable to wait for or to signal; the module orders its reads with an
+       * event after this submit. */
+      const bool stand_in = cmd_buffer->drawable &&
+                            wsi_metal_vti_is_stand_in(cmd_buffer->drawable);
+
+      if (cmd_buffer->drawable && !stand_in) {
          mtl_command_queue_wait_for_drawable(queue->mtl_handle,
                                              cmd_buffer->drawable);
       }
@@ -266,8 +276,9 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
       cmd_buffer->submitted = true;
 
       if (cmd_buffer->drawable) {
-         mtl_command_queue_signal_drawable(queue->mtl_handle,
-                                           cmd_buffer->drawable);
+         if (!stand_in)
+            mtl_command_queue_signal_drawable(queue->mtl_handle,
+                                              cmd_buffer->drawable);
          mtl_release(cmd_buffer->drawable);
          cmd_buffer->drawable = NULL;
          kk_queue_capture_frame(queue, true);

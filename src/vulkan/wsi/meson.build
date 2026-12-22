@@ -35,7 +35,7 @@ else
 endif
 
 if with_platform_macos
-  files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
+  files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m', 'wsi_common_metal_vti.m', 'wsi_common_metal_lsfg.m')
 endif
 
 if system_has_kms_drm and not with_platform_android

@@ -15,6 +15,7 @@
 #include "wsi_common_entrypoints.h"
 #include "wsi_common_private.h"
 #include "wsi_common_metal_layer.h"
+#include "wsi_common_metal_vti.h"
 
 #include "vulkan/vulkan_core.h"
 
@@ -388,6 +389,11 @@ struct wsi_metal_swapchain {
    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
    bool opaque_composition;
 
+   /* madeira-bcd: Apple frame interpolation (MADEIRA_VT_INTERP): the game's
+    * images go into stand-ins of wsi_common_metal_vti.m, whose worker alone
+    * takes the layer's drawables. */
+   bool vti;
+
    struct wsi_metal_image images[0];
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_metal_swapchain, base.base, VkSwapchainKHR,
@@ -626,7 +632,19 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
 
    while (1) {
       /* Try to acquire an drawable. Unfortunately we might block for up to 1 second. */
-      CAMetalDrawable *drawable = wsi_metal_layer_acquire_drawable(chain->surface->pLayer);
+      CAMetalDrawable *drawable = NULL;
+      int vti_status = 0;
+      if (chain->vti) {
+         /* madeira-bcd: a stand-in of the interpolation module (it waits up to a
+          * second for one, as nextDrawable does); 0: a drawable as before */
+         void *mtl4_queue = chain->base.wsi->metal.get_mtl4_command_queue ?
+            chain->base.wsi->metal.get_mtl4_command_queue(chain->base.device) : NULL;
+         drawable = wsi_metal_vti_acquire(mtl4_queue, chain->surface->pLayer,
+                                          chain->extent.width, chain->extent.height,
+                                          &vti_status);
+      }
+      if (!drawable && vti_status == 0)
+         drawable = wsi_metal_layer_acquire_drawable(chain->surface->pLayer);
       if (drawable) {
          uint32_t i = (chain->current_image_index++) % chain->base.image_count;
          struct wsi_metal_image *image = &chain->images[i];
@@ -675,6 +693,7 @@ wsi_metal_swapchain_release_images(struct wsi_swapchain *wsi_chain,
       }
 
       if (image->drawable) {
+         wsi_metal_vti_unpresented(image->drawable);   /* madeira-bcd: a stand-in goes back to its ring */
          wsi_metal_release_drawable(image->drawable);
          image->drawable = NULL;
       }
@@ -721,11 +740,19 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
 
    struct wsi_metal_image *image = &chain->images[image_index];
 
+   /* madeira-bcd: a stand-in of the interpolation module is presented by its
+    * worker from a drawable of the layer; the present-wait handler goes with it. */
+   const bool vti_stand_in = !wsi_chain->wsi->sw && wsi_metal_vti_is_stand_in(image->drawable);
+   bool vti_wait = false;
+
    if (present_id && wsi_chain->present_wait_enabled) {
       wsi_metal_retain_present_info(chain->present_info);
-      wsi_metal_layer_add_presented_handler(
-         image->drawable, wsi_metal_present_complete, chain->present_info,
-         present_id);
+      if (vti_stand_in)
+         vti_wait = true;
+      else
+         wsi_metal_layer_add_presented_handler(
+            image->drawable, wsi_metal_present_complete, chain->present_info,
+            present_id);
    }
 
    if (wsi_chain->wsi->sw) {
@@ -736,7 +763,19 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
          image->base.row_pitches[0]);
    } else {
       /* Blit is already recorded, just present now */
-      wsi_metal_layer_present(&image->drawable);
+      if (vti_stand_in) {
+         /* madeira-bcd: the worker presents the frame (after the pictures it
+          * makes); it took a reference of its own. */
+         void *mtl4_queue = chain->base.wsi->metal.get_mtl4_command_queue ?
+            chain->base.wsi->metal.get_mtl4_command_queue(chain->base.device) : NULL;
+         wsi_metal_vti_present(mtl4_queue, image->drawable,
+                               vti_wait ? wsi_metal_present_complete : NULL,
+                               chain->present_info, present_id);
+         wsi_metal_release_drawable(image->drawable);
+         image->drawable = NULL;
+      } else {
+         wsi_metal_layer_present(&image->drawable);
+      }
    }
 
    uint32_t width = 0u, height = 0u;
@@ -903,6 +942,7 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
    for (uint32_t i = 0; i < chain->base.image_count; i++) {
       struct wsi_metal_image *image = &chain->images[i];
       if (image->drawable) {
+         wsi_metal_vti_unpresented(image->drawable);   /* madeira-bcd: a stand-in goes back to its ring */
          wsi_metal_release_drawable(image->drawable);
          image->drawable = NULL;
       }
@@ -963,7 +1003,9 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
 #else
    const bool layer_opaque = opaque_composition && wsi_device->sw;
 #endif
-   const bool framebuffer_only = !wsi_device->sw;
+   /* madeira-bcd: with Apple frame interpolation asked for (MADEIRA_VT_INTERP),
+    * the drawables are read back for it (wsi_common_metal_vti.m). */
+   const bool framebuffer_only = !wsi_device->sw && !wsi_metal_vti_wanted();
 
    VkResult result = wsi_metal_layer_configure(metal_surface->pLayer,
       pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
@@ -1013,6 +1055,7 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    chain->surface = metal_surface;
    chain->current_image_index = 0;
    chain->opaque_composition = opaque_composition;
+   chain->vti = !wsi_device->sw && wsi_metal_vti_wanted();   /* madeira-bcd: MADEIRA_VT_INTERP (framebufferOnly is off then too) */
 
    chain->present_info = wsi_metal_create_present_info();
    if (chain->present_info == NULL) {
