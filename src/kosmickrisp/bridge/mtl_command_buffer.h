@@ -17,10 +17,12 @@ void mtl_begin_command_buffer(mtl_command_buffer *command_buffer,
                               mtl_command_allocator *allocator);
 void mtl_end_command_buffer(mtl_command_buffer *command_buffer);
 
+/* Playport: update_fence (may be NULL) is updated when the resolve is done. */
 void mtl_command_resolve_counter_heap(mtl_command_buffer *command_buffer,
                                       mtl_counter_heap *heap,
                                       uint32_t first_index, uint32_t count,
-                                      uint64_t dst_addr);
+                                      uint64_t dst_addr,
+                                      mtl_fence *update_fence);
 
 void mtl_command_buffer_set_label(mtl_command_buffer *cb, const char *label);
 

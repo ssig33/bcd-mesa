@@ -18,6 +18,7 @@
 #include "kosmickrisp/bridge/mtl_command_buffer.h"
 #include "kosmickrisp/bridge/mtl_device.h"
 #include "kosmickrisp/bridge/mtl_encoder.h"
+#include "kosmickrisp/bridge/mtl_sync.h"
 #include "kosmickrisp/bridge/vk_to_mtl_map.h"
 
 #include "vk_alloc.h"
@@ -88,6 +89,8 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
    cmd->metal.cmd_buf = NULL;
 
    mtl_release(cmd->argument_table);
+   if (cmd->ts_fence)
+      mtl_release(cmd->ts_fence);
 
    vk_command_buffer_finish(&cmd->vk);
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
@@ -167,6 +170,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
 
    cmd->uploader.bo = NULL;
    cmd->uploader.offset = 0;
+   cmd->ts_fence_pending = false;
 
    memset(&cmd->state, 0, sizeof(cmd->state));
    cmd->uses_heap = false;
@@ -325,6 +329,11 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
       cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
       mtl_compute_set_argument_table(cmd->metal.compute, cmd->argument_table);
       kk_encoder_update_debug(cmd, cmd->metal.compute);
+      if (cmd->ts_fence_pending) {
+         mtl_wait_for_fence(cmd->metal.compute, cmd->ts_fence,
+                            MTL_STAGE_DISPATCH | MTL_STAGE_BLIT);
+         cmd->ts_fence_pending = false;
+      }
    }
 
    return cmd->metal.compute;
@@ -339,9 +348,18 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
    mtl_release(encoder);
 
    /* Fold the pending timestamp counter-heap resolves into `cmd_buf` */
+   /* Playport: the command-buffer-level resolve is ordered by its fence
+    * arguments, and the compute copy that reads it (libkk_copy_queries) was
+    * left to a queue barrier on the blit stage, which is not documented to
+    * cover it: a copy could read the unavailable sentinel. Each resolve updates
+    * ts_fence, and the next compute encoder waits for it. */
+   if (util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) &&
+       !cmd->ts_fence)
+      cmd->ts_fence = mtl_new_fence(kk_cmd_buffer_device(cmd)->mtl_handle);
    util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
       mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, r->heap, r->index,
-                                       1u, r->dst_addr);
+                                       1u, r->dst_addr, cmd->ts_fence);
+      cmd->ts_fence_pending = cmd->ts_fence != NULL;
    }
 
    util_dynarray_clear(&cmd->ts_resolves);

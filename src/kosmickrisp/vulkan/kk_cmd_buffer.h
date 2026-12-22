@@ -266,6 +266,11 @@ struct kk_cmd_buffer {
    } metal;
    /* Pending timestamp resolves (struct kk_ts_resolve), flushed at cs_end. */
    struct util_dynarray ts_resolves;
+   /* Playport: the fence those resolves update when folded into the command
+    * buffer, made at the first, and whether a resolve updated it since the
+    * last compute encoder waited for it (cs_get_compute). */
+   mtl_fence *ts_fence;
+   bool ts_fence_pending;
    /* Timestamps already sampled by the current render encoder. (struct
     * kk_ts_stage_entry). */
    struct util_dynarray ts_stage_map;
