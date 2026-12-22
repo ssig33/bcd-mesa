@@ -73,6 +73,10 @@
 #    include <mach/mach_init.h>
 #    include <mach/vm_param.h>
 #    include <mach/vm_statistics.h>
+#    include <TargetConditionals.h>
+#    if TARGET_OS_IPHONE
+#      include <os/proc.h>
+#    endif
 #   endif
 #elif DETECT_OS_HAIKU
 #  include <kernel/OS.h>
@@ -472,6 +476,11 @@ os_get_available_system_memory(uint64_t *size)
    ret = GlobalMemoryStatusEx(&status);
    *size = status.ullAvailPhys;
    return (ret == true);
+#elif DETECT_OS_APPLE && TARGET_OS_IPHONE
+   /* An iOS app is limited by its own memory limit, not by the free pages of
+    * the system: report what the process may still allocate. */
+   *size = os_proc_available_memory();
+   return *size != 0;
 #elif DETECT_OS_APPLE
    vm_statistics64_data_t vm_stats;
    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
