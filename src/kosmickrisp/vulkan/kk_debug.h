@@ -12,6 +12,8 @@ enum kk_debug {
    KK_DEBUG_MSL = 1ull << 1,
    /* Forces robustness for all shaders */
    KK_DEBUG_FORCE_ROBUSTNESS = 1ull << 2,
+   /* Count translated and cached shaders; log Metal builds over 20 ms */
+   KK_DEBUG_COMPILE = 1ull << 3,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;
