@@ -741,7 +741,18 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
 
    uint32_t width = 0u, height = 0u;
    wsi_metal_layer_size(chain->surface->pLayer, &width, &height);
+#if TARGET_OS_IPHONE
+   /* On iOS the layer belongs to the app that embeds the driver, and it
+    * scales the drawable (drawableSize is the swap chain's extent) to its
+    * bounds, as CAMetalLayer's contentsGravity says. A swap chain of another
+    * size is presented whole, so it is not suboptimal. Reporting it so made
+    * a caller whose window is smaller than the screen (Wine's surface
+    * reports the window's client size) recreate its swap chain after every
+    * present: The Witcher 3 under DXVK presented two frames and stopped. */
+   bool is_optimal = true;
+#else
    bool is_optimal = (width == chain->extent.width && height == chain->extent.height);
+#endif
    kk_wsi_trace(1, "present image=%u id=%llu wait=%d layer=%ux%u chain=%ux%u\n", image_index,
                 (unsigned long long)present_id, present_id && wsi_chain->present_wait_enabled,
                 width, height, chain->extent.width, chain->extent.height);
