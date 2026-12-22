@@ -19,6 +19,7 @@
 #include "kosmickrisp/bridge/ns_process_info.h"
 #include "kosmickrisp/compiler/nir_to_msl.h"
 
+#include "util/detect_os.h"
 #include "util/disk_cache.h"
 #include "util/mesa-blake3.h"
 #include "git_sha1.h"
@@ -28,6 +29,22 @@
 #include "vk_device.h"
 #include "vk_drm_syncobj.h"
 #include "vk_shader_module.h"
+
+#if DETECT_OS_APPLE
+#include <TargetConditionals.h>
+#endif
+
+/* No present wait on iOS. DXVK and vkd3d-proton use it, when it is there,
+ * to hold the game until its previous frame is on the screen (the Metal
+ * drawable's presented handler); without it they hold the game until that
+ * frame's GPU work is done, as DXMT does. A game with a frame latency of one
+ * (Hollow Knight) could then queue no frame behind the one waiting for the
+ * display, and at 120 Hz about 1 % of its frames missed their refresh. */
+#if DETECT_OS_APPLE && TARGET_OS_IPHONE
+#define KK_PRESENT_WAIT false
+#else
+#define KK_PRESENT_WAIT true
+#endif
 
 static uint32_t
 kk_get_vk_version()
@@ -152,8 +169,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
 #ifdef KK_USE_WSI_PLATFORM
       .KHR_present_id = true,
       .KHR_present_id2 = true,
-      .KHR_present_wait = true,
-      .KHR_present_wait2 = true,
+      .KHR_present_wait = KK_PRESENT_WAIT,
+      .KHR_present_wait2 = KK_PRESENT_WAIT,
 #endif
       .KHR_robustness2 = true,
       .KHR_shader_fma = true,
@@ -389,10 +406,10 @@ kk_get_device_features(
       .presentId2 = true,
 
       /* VK_KHR_present_wait */
-      .presentWait = true,
+      .presentWait = KK_PRESENT_WAIT,
 
       /* VK_KHR_present_wait2 */
-      .presentWait2 = true,
+      .presentWait2 = KK_PRESENT_WAIT,
 #endif
 
       /* VK_KHR_robustness2 */

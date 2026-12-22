@@ -123,7 +123,7 @@ wsi_metal_surface_get_capabilities(VkIcdSurfaceBase *surface,
    VkSurfaceCapabilitiesPresentWait2KHR *pwait2 =
       vk_find_struct(caps->pNext, SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR);
    if (pwait2)
-      pwait2->presentWait2Supported = VK_TRUE;
+      pwait2->presentWait2Supported = pdevice->supported_extensions.KHR_present_wait2;
 
    return VK_SUCCESS;
 }
