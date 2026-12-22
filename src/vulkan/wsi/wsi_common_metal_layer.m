@@ -377,8 +377,11 @@ void
 wsi_metal_layer_make_queue_resident(const CAMetalLayer *metal_layer,
    void *mtl4_command_queue)
 {
-/* Metal4 was introduced in macOS26 */
-#if defined(MAC_OS_VERSION_26_0) && __MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_26_0
+/* Metal4 was introduced in macOS 26 and iOS 26. Without this the layer's
+ * drawables are never resident on the Metal 4 queue: on iOS, where the
+ * macOS-only test was false, nothing drawn to a drawable was ever shown. */
+#if (defined(MAC_OS_VERSION_26_0) && __MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_26_0) || \
+    (defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_26_0)
    @autoreleasepool {
       id<MTL4CommandQueue> queue = (id<MTL4CommandQueue>)mtl4_command_queue;
       [queue addResidencySet:metal_layer.residencySet];
@@ -391,8 +394,11 @@ void
 wsi_metal_layer_remove_queue_resident(const CAMetalLayer *metal_layer,
    void *mtl4_command_queue)
 {
-/* Metal4 was introduced in macOS26 */
-#if defined(MAC_OS_VERSION_26_0) && __MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_26_0
+/* Metal4 was introduced in macOS 26 and iOS 26. Without this the layer's
+ * drawables are never resident on the Metal 4 queue: on iOS, where the
+ * macOS-only test was false, nothing drawn to a drawable was ever shown. */
+#if (defined(MAC_OS_VERSION_26_0) && __MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_26_0) || \
+    (defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_26_0)
    @autoreleasepool {
       id<MTL4CommandQueue> queue = (id<MTL4CommandQueue>)mtl4_command_queue;
       [queue removeResidencySet:metal_layer.residencySet];
