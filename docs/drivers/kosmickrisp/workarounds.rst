@@ -318,6 +318,7 @@ Hopefully this does not affect performance much.
 | Log:
 | 2025-12-08: Workaround implemented and reported to Apple
 | 2026-06-22: Fixed in macOS 27 Beta (Build 26A5353q)
+| 2026-10-11: Still needed on iOS 27.0 (A19 Pro); kept on there outside fragment shaders
 
 KK_WORKAROUND_5
 ---------------

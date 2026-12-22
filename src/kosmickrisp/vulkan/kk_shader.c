@@ -1310,6 +1310,9 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       .mem_ctx = NULL,
       .disabled_workarounds = pdev->settings.disabled_workarounds,
    };
+   if (nir->info.stage != MESA_SHADER_FRAGMENT &&
+       pdev->settings.vertex_compute_workaround_6)
+      translate_options.disabled_workarounds &= ~BITFIELD64_BIT(6);
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       for (uint32_t i = 0u; i < MAX_DRAW_BUFFERS; ++i) {
          /* If the attachment is unused, default to 4 to avoid issues with alpha

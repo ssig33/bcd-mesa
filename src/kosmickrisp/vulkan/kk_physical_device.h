@@ -56,6 +56,9 @@ struct kk_env_settings {
     * not the device's whole life; 0 for the whole life. */
    uint32_t gpu_capture_frame;
    uint64_t disabled_workarounds;
+   /* KK_WORKAROUND_6 for every stage but fragment shaders, whatever
+    * disabled_workarounds says: iOS 27 still needs it there */
+   bool vertex_compute_workaround_6;
 };
 
 struct kk_physical_device {

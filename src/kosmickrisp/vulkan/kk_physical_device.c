@@ -1016,6 +1016,8 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
                        sizeof(pdev->info.msl_version));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
                        sizeof(pdev->settings.disabled_workarounds));
+   _mesa_blake3_update(&blake3_ctx, &pdev->settings.vertex_compute_workaround_6,
+                       sizeof(pdev->settings.vertex_compute_workaround_6));
    const uint64_t compiler_flags =
       kk_mesa_debug_flags & KK_DEBUG_FORCE_ROBUSTNESS;
    _mesa_blake3_update(&blake3_ctx, &compiler_flags, sizeof(compiler_flags));
@@ -1161,7 +1163,17 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
    }
 
    /* Workarounds resolved on macOS 27 */
-   if (ns_is_os_version_at_least(27, 0, 0)) {
+   if (ns_is_os_version_at_least(27, 0, 0) ) {
+#if DETECT_OS_APPLE && TARGET_OS_IPHONE
+      /* Not workaround 6 outside fragment shaders on iOS 27 (A19 Pro):
+       * without coherent device accesses in its compute and vertex shaders,
+       * a Unity 6 scene whose indirect draws compute shaders set up loses
+       * most of its objects and puts the rest in the wrong places (compute
+       * alone is not enough). Fragment shaders too cost a GPU-bound DXVK
+       * title over twice its GPU time, so not those. */
+      settings->vertex_compute_workaround_6 =
+         !(settings->disabled_workarounds & BITFIELD64_BIT(6));
+#endif
       /* 1-6 */
       settings->disabled_workarounds |= BITFIELD64_MASK(7);
 
