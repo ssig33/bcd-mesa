@@ -41,6 +41,21 @@ struct kk_storage_image_descriptor {
 static_assert(sizeof(struct kk_storage_image_descriptor) == 8,
               "kk_storage_image_descriptor has no holes");
 
+/* A uniform or storage texel buffer. The Metal texture starts at the view's
+ * offset rounded down to KK_MIN_TEXEL_BUFFER_ALIGNMENT, so views can start at
+ * any texel (storage/uniformTexelBufferOffsetSingleTexelAlignment, which
+ * vkd3d-proton requires); shaders add offset_el to the texel index and report
+ * size_el as the buffer's size. image_gpu_resource_id stays first, where
+ * sampled and storage image descriptors have theirs. */
+struct kk_texel_buffer_descriptor {
+   uint64_t image_gpu_resource_id;
+   uint32_t offset_el;
+   uint32_t size_el;
+};
+
+static_assert(sizeof(struct kk_texel_buffer_descriptor) == 16,
+              "kk_texel_buffer_descriptor has no holes");
+
 /* This has to match nir_address_format_64bit_bounded_global */
 struct kk_buffer_address {
    uint64_t base_addr;

@@ -7,6 +7,8 @@
 
 #include "kk_buffer_view.h"
 
+#include "util/format/u_format.h"
+
 #include "kk_buffer.h"
 #include "kk_device.h"
 #include "kk_entrypoints.h"
@@ -76,8 +78,20 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
        view->vk.format == VK_FORMAT_R32_SINT)
       usage |= MTL_TEXTURE_USAGE_SHADER_ATOMIC;
 
+   /* Metal wants a texture buffer to start at an aligned offset. Start the
+    * texture at the view's offset rounded down, and let shaders skip the
+    * texels in between. Every texel buffer format's size divides the
+    * alignment, so the gap is a whole number of texels. */
+   struct kk_buffer *buffer =
+      container_of(view->vk.buffer, struct kk_buffer, vk);
+   uint64_t mtl_offset = kk_buffer_mtl_offset(buffer, view->vk.offset);
+   uint64_t gap_B = mtl_offset % KK_MIN_TEXEL_BUFFER_ALIGNMENT;
+   uint32_t texel_B = util_format_get_blocksize(p_format);
+   assert(gap_B % texel_B == 0);
+   view->offset_el = gap_B / texel_B;
+
    struct kk_image_layout layout = {
-      .width_px = view->vk.elements,
+      .width_px = view->vk.elements + view->offset_el,
       .height_px = 1u,
       .depth_px = 1u,
       .layers = 1u,
@@ -95,13 +109,10 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
             .blue = supported_format->unswizzle.blue,
             .alpha = supported_format->unswizzle.alpha,
          },
-      .linear_stride_B = view->vk.range,
+      .linear_stride_B = view->vk.range + gap_B,
    };
-   struct kk_buffer *buffer =
-      container_of(view->vk.buffer, struct kk_buffer, vk);
    view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
-      buffer->metal.handle, &layout,
-      kk_buffer_mtl_offset(buffer, view->vk.offset));
+      buffer->metal.handle, &layout, mtl_offset - gap_B);
    if (!view->mtl_texel_buffer_handle) {
       vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);

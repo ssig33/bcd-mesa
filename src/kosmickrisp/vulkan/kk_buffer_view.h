@@ -23,6 +23,10 @@ struct kk_buffer_view {
    struct vk_buffer_view vk;
    mtl_texture *mtl_texel_buffer_handle;
    uint64_t texel_buffer_gpu_id;
+
+   /* Texels between the start of the Metal texture and the view's first
+    * texel (struct kk_texel_buffer_descriptor) */
+   uint32_t offset_el;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_buffer_view, vk.base, VkBufferView,

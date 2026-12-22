@@ -360,12 +360,66 @@ load_resource_deref_desc(nir_builder *b, unsigned num_components,
                           offset_B, ctx);
 }
 
+/* Texel buffers (struct kk_texel_buffer_descriptor): the view's first texel
+ * and its size in texels, from the descriptor. */
+static nir_def *
+load_texel_buffer_offset_size(nir_builder *b, nir_deref_instr *deref,
+                              const struct lower_descriptors_ctx *ctx)
+{
+   return load_resource_deref_desc(
+      b, 2, 32, deref, offsetof(struct kk_texel_buffer_descriptor, offset_el),
+      ctx);
+}
+
+/* A texel index into the view, as an index into the Metal texture: past the
+ * view's first texel, and out of the texture when out of the view, so that
+ * Metal's bounds handling of the texture applies to the view. */
+static nir_def *
+texel_buffer_index(nir_builder *b, nir_def *index, nir_def *offset_size)
+{
+   nir_def *offset = nir_channel(b, offset_size, 0);
+   nir_def *size = nir_channel(b, offset_size, 1);
+   index = nir_u2u32(b, index);
+   return nir_bcsel(b, nir_ult(b, index, size), nir_iadd(b, index, offset),
+                    nir_imm_int(b, UINT32_MAX));
+}
+
+static void
+lower_texel_buffer_image(nir_builder *b, nir_intrinsic_instr *intr,
+                         nir_deref_instr *deref,
+                         const struct lower_descriptors_ctx *ctx)
+{
+   nir_def *offset_size = load_texel_buffer_offset_size(b, deref, ctx);
+
+   if (intr->intrinsic == nir_intrinsic_image_deref_size) {
+      nir_def *size = nir_u2uN(b, nir_channel(b, offset_size, 1),
+                               intr->def.bit_size);
+      nir_def *res = nir_pad_vector_imm_int(b, size, 0,
+                                            intr->def.num_components);
+      nir_def_replace(&intr->def, res);
+      return;
+   }
+
+   nir_def *coord = intr->src[1].ssa;
+   nir_def *x = nir_u2uN(
+      b, texel_buffer_index(b, nir_channel(b, coord, 0), offset_size),
+      coord->bit_size);
+   nir_src_rewrite(&intr->src[1], nir_vector_insert_imm(b, coord, x, 0));
+}
+
 static bool
 lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
                    const struct lower_descriptors_ctx *ctx)
 {
    b->cursor = nir_before_instr(&intr->instr);
    nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+
+   if (nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_BUF) {
+      lower_texel_buffer_image(b, intr, deref, ctx);
+      if (intr->intrinsic == nir_intrinsic_image_deref_size)
+         return true;
+      b->cursor = nir_before_instr(&intr->instr);
+   }
 
    /* Reads and queries use the texture descriptor; writes and atomics PBE. */
    unsigned offs =
@@ -545,6 +599,29 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
 
       nir_def_replace(&tex->def, border);
       return true;
+   }
+
+   if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF) {
+      nir_def *offset_size = load_texel_buffer_offset_size(
+         b, nir_src_as_deref(nir_src_for_ssa(texture)), ctx);
+
+      if (tex->op == nir_texop_txs) {
+         nir_def *size = nir_u2uN(b, nir_channel(b, offset_size, 1),
+                                  tex->def.bit_size);
+         nir_def_replace(&tex->def, nir_pad_vector_imm_int(
+                                       b, size, 0, tex->def.num_components));
+         return true;
+      }
+
+      int coord_index = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+      if (coord_index >= 0) {
+         nir_def *coord = tex->src[coord_index].src.ssa;
+         nir_def *x = nir_u2uN(
+            b, texel_buffer_index(b, nir_channel(b, coord, 0), offset_size),
+            coord->bit_size);
+         nir_src_rewrite(&tex->src[coord_index].src,
+                         nir_vector_insert_imm(b, coord, x, 0));
+      }
    }
 
    {
