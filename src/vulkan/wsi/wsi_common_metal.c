@@ -20,6 +20,10 @@
 
 #include <assert.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 struct wsi_metal {
    struct wsi_interface base;
 
@@ -40,7 +44,11 @@ wsi_metal_surface_get_support(VkIcdSurfaceBase *surface,
 }
 
 static const VkPresentModeKHR present_modes[] = {
+#if !TARGET_OS_IPHONE
+   /* CAMetalLayer.displaySyncEnabled, which turns vsync off, is macOS only:
+    * an iOS layer always presents at the display's refresh. */
    VK_PRESENT_MODE_IMMEDIATE_KHR,
+#endif
    VK_PRESENT_MODE_FIFO_KHR,
 };
 
