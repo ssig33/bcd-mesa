@@ -522,10 +522,10 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
    }
 }
 
-/* Whether a texture or sampler deref is SPIR-V's OpUndef: a cast of an undef,
- * not a chain from a descriptor variable. In Vulkan's SPIR-V an image or
- * sampler has no other origin (none goes through OpPhi or OpSelect, none is a
- * null constant). */
+/* Whether a texture, sampler or storage image deref is SPIR-V's OpUndef: a
+ * cast of an undef, not a chain from a descriptor variable. In Vulkan's SPIR-V
+ * an image or sampler has no other origin (none goes through OpPhi or
+ * OpSelect, none is a null constant). */
 static bool
 deref_is_undef(nir_deref_instr *deref)
 {
@@ -541,7 +541,7 @@ deref_is_undef(nir_deref_instr *deref)
 }
 
 static bool
-remove_undef_texture(nir_builder *b, nir_tex_instr *tex, UNUSED void *data)
+remove_undef_texture(nir_builder *b, nir_tex_instr *tex)
 {
    for (unsigned i = 0; i < tex->num_srcs; i++) {
       if (tex->src[i].src_type != nir_tex_src_texture_deref &&
@@ -558,17 +558,53 @@ remove_undef_texture(nir_builder *b, nir_tex_instr *tex, UNUSED void *data)
    return false;
 }
 
-/* Sampling or querying an undefined image, or with an undefined sampler,
- * gives an undefined result: the instruction goes, before anything looks for
- * its descriptor. Left in, the runtime's descriptor heap lowering takes the
- * undefined image for a heap pointer at offset 0, and lower_tex then aborts
- * on the sampler deref beside it.
+/* An image_deref_* intrinsic (each has an image dimension, and its image
+ * deref as its first source) on an undefined image: a load, query or atomic
+ * gets an undefined result, a store goes. */
+static bool
+remove_undef_image_access(nir_builder *b, nir_intrinsic_instr *intrin)
+{
+   if (!nir_intrinsic_has_image_dim(intrin))
+      return false;
+   nir_deref_instr *deref = nir_src_as_deref(intrin->src[0]);
+   if (deref == NULL || !deref_is_undef(deref))
+      return false;
+   if (nir_intrinsic_infos[intrin->intrinsic].has_dest) {
+      b->cursor = nir_before_instr(&intrin->instr);
+      nir_def_replace(&intrin->def, nir_undef(b, intrin->def.num_components,
+                                              intrin->def.bit_size));
+   } else {
+      nir_instr_remove(&intrin->instr);
+   }
+   return true;
+}
+
+static bool
+remove_undef_image_use(nir_builder *b, nir_instr *instr, UNUSED void *data)
+{
+   switch (instr->type) {
+   case nir_instr_type_tex:
+      return remove_undef_texture(b, nir_instr_as_tex(instr));
+   case nir_instr_type_intrinsic:
+      return remove_undef_image_access(b, nir_instr_as_intrinsic(instr));
+   default:
+      return false;
+   }
+}
+
+/* Sampling, reading, writing or querying an undefined image, or sampling with
+ * an undefined sampler, has an undefined result: the instruction goes, before
+ * anything looks for its descriptor or variable. Left in, the runtime's
+ * descriptor heap lowering takes the undefined image for a heap pointer at
+ * offset 0 and lower_tex then aborts on the sampler deref beside it, and
+ * nir_shader_gather_info (a storage image read) and the heap lowering (a
+ * write or a size query) dereference the image's missing variable.
  */
 bool
 kk_nir_remove_undef_textures(nir_shader *nir)
 {
-   return nir_shader_tex_pass(nir, remove_undef_texture,
-                              nir_metadata_control_flow, NULL);
+   return nir_shader_instructions_pass(nir, remove_undef_image_use,
+                                       nir_metadata_control_flow, NULL);
 }
 
 static bool
