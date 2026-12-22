@@ -12,6 +12,7 @@ const struct debug_named_value debug_flags[] = {
    {"msl", KK_DEBUG_MSL},
    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
    {"compile", KK_DEBUG_COMPILE},
+   {"wide_usage", KK_DEBUG_WIDE_USAGE},
    {NULL, 0},
 };
 

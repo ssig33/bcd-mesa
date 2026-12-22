@@ -16,7 +16,10 @@
 #include "kosmickrisp/bridge/mtl_bridge.h"
 #include "kosmickrisp/bridge/mtl_format.h"
 
+#include "util/u_atomic.h"
 #include "vk_format.h"
+
+#include <stdio.h>
 
 static enum pipe_swizzle
 vk_swizzle_to_pipe(VkComponentSwizzle swizzle)
@@ -142,6 +145,21 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
          if (view_layout.swizzle.alpha == PIPE_SWIZZLE_Y ||
              view_layout.swizzle.alpha == PIPE_SWIZZLE_Z)
             view_layout.swizzle.alpha = PIPE_SWIZZLE_0;
+      }
+
+      /* A view that changes the format of a texture made without pixel format
+       * view usage (kk_image_views_keep_layout), other than to its sRGB or
+       * linear twin, is reported, the first 32 such views, so a view
+       * Metal might not take shows in the log. */
+      if (!(plane->layout.usage & MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW) &&
+          util_format_linear(p_format) !=
+             util_format_linear(plane->layout.format.pipe)) {
+         static uint32_t reported = 0u;
+         if (p_atomic_inc_return(&reported) <= 32u)
+            fprintf(stderr, "[kk-pfv-view] %s viewed as %s without pixel "
+                    "format view\n",
+                    util_format_short_name(plane->layout.format.pipe),
+                    util_format_short_name(p_format));
       }
 
       mtl_texture *mtl_handle = image->planes[image_plane].mtl_handle;

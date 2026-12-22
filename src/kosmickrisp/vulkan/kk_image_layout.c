@@ -42,12 +42,16 @@ vk_image_to_mtl_texture_type(const struct vk_image *image)
 static enum mtl_texture_usage
 vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
                                           VkImageCreateFlags create_flags,
+                                          bool views_keep_layout,
                                           bool supports_atomics)
 {
    enum mtl_texture_usage usage = 0u;
 
-   const VkImageUsageFlags shader_write =
-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+   /* Transfers into an image are Metal copies or render passes (clears,
+    * blits, resolves), so only storage images need shader write. */
+   VkImageUsageFlags shader_write = VK_IMAGE_USAGE_STORAGE_BIT;
+   if (KK_DEBUG(WIDE_USAGE))
+      shader_write |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
    if (usage_flags & shader_write)
       usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
 
@@ -65,7 +69,9 @@ vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
    if (usage_flags & render_attachment)
       usage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
 
-   if (create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+   /* Metal needs pixel format view usage only for a view that changes the
+    * component layout. */
+   if ((create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && !views_keep_layout)
       usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
 
    if (supports_atomics) {
@@ -213,7 +219,8 @@ kk_image_layout_calc_tiled(const struct kk_device *dev,
 void
 kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
                      enum pipe_format format, const uint8_t width_scale,
-                     const uint8_t height_scale, struct kk_image_layout *layout)
+                     const uint8_t height_scale, bool views_keep_layout,
+                     struct kk_image_layout *layout)
 {
    const struct kk_physical_device *pdev = kk_device_physical(dev);
    const struct kk_va_format *supported_format = kk_get_va_format(format);
@@ -227,7 +234,8 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
    layout->optimized_layout = kk_image_layout_can_optimize(
       pdev, image->usage, image->tiling, image->create_flags, format);
    layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
-      image->usage, image->create_flags, supported_format->atomic);
+      image->usage, image->create_flags, views_keep_layout,
+      supported_format->atomic);
    layout->create_flags = image->create_flags;
    layout->format.pipe = format;
    layout->format.mtl = supported_format->mtl_pixel_format;
