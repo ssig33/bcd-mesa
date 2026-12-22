@@ -270,6 +270,15 @@ mtl_render_pass_descriptor_set_visibility_buffer(mtl_render_pass_descriptor *des
    }
 }
 
+void
+mtl_render_pass_descriptor_set_visibility_accumulate(mtl_render_pass_descriptor *descriptor,
+                                                     bool accumulate)
+{
+   MTL4RenderPassDescriptor *desc = (MTL4RenderPassDescriptor *)descriptor;
+   desc.visibilityResultType =
+      accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
+}
+
 /* Stencil descriptor */
 mtl_stencil_descriptor *
 mtl_new_stencil_descriptor()

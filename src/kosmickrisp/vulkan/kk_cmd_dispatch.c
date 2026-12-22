@@ -63,8 +63,9 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
                    uint32_t groupCountX, uint32_t groupCountY,
                    uint32_t groupCountZ)
 {
-   /* Metal validation dislikes empty disptaches */
-   if (groupCountX * groupCountY * groupCountZ == 0)
+   /* Metal validation dislikes empty disptaches. Playport: each count on its
+    * own, as the product wraps in 32 bits (65536 x 65536 x 1 is 0). */
+   if (!groupCountX || !groupCountY || !groupCountZ)
       return;
 
    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);

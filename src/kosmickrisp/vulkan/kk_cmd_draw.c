@@ -442,6 +442,14 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
    if (!no_framebuffer)
       cs_start_render(cmd);
 
+   /* Playport: an encoder that restarts the pass (a barrier, emulation
+    * compute, a timestamp) keeps the occlusion counts the earlier encoders
+    * wrote: with Metal's default Reset a query begun before the split kept
+    * only the last encoder's samples. The pass's first encoder still resets;
+    * without a framebuffer it starts later, from this descriptor, and the
+    * query reset already zeroed its slots. */
+   mtl_render_pass_descriptor_set_visibility_accumulate(pass_descriptor, true);
+
    /* Store descriptor in case we need to restart the pass at pipeline barrier,
     * but force loads */
    for (uint32_t i = 0; i < render->color_att_count; i++) {
@@ -1444,8 +1452,12 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
             struct vk_vertex_attribute_state attr = dyn->vi->attributes[i];
             struct kk_addr_range vb = gfx->vb.addr_range[attr.binding];
 
+            /* Playport: an attribute without data reads the device's zero
+             * page, not GPU address 0: the shader loads from the base before
+             * any robustness select. */
             desc->root.draw.attrib_clamps[slot] = kk_calculate_vbo_clamp(
-               vb.addr, 0, vk_format_to_pipe_format(attr.format), vb.range,
+               vb.addr, kk_cmd_buffer_device(cmd)->zero_page_addr,
+               vk_format_to_pipe_format(attr.format), vb.range,
                dyn->vi_binding_strides[attr.binding], attr.offset,
                &desc->root.draw.attrib_base[slot]);
             desc->root.draw.buffer_strides[attr.binding] =
