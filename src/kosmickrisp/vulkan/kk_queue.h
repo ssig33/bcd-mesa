@@ -31,6 +31,11 @@ struct kk_queue {
    uint32_t commits_in_flight;
    mtx_t mutex;
    cnd_t cond;
+
+   /* Presents submitted so far, and whether a one-frame GPU capture
+    * (MESA_KK_GPU_CAPTURE_FRAME) is running. */
+   uint32_t presents;
+   bool capturing;
 };
 
 static inline struct kk_device *

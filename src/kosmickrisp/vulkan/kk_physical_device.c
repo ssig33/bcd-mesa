@@ -1116,6 +1116,10 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
 
    settings->gpu_capture_enabled =
       debug_get_bool_option("MESA_KK_GPU_CAPTURE", false);
+   settings->gpu_capture_frame =
+      debug_get_num_option("MESA_KK_GPU_CAPTURE_FRAME", 0);
+   if (settings->gpu_capture_frame)
+      settings->gpu_capture_enabled = true;
 
    const char *list = debug_get_option("MESA_KK_DISABLE_WORKAROUNDS", "");
    const char *all_workarounds = "all";

@@ -52,6 +52,9 @@ struct kk_env_settings {
    bool experimental_enabled;
    bool gpu_capture_enabled;
    const char *gpu_capture_dir;
+   /* MESA_KK_GPU_CAPTURE_FRAME: capture only this present (counted from 1),
+    * not the device's whole life; 0 for the whole life. */
+   uint32_t gpu_capture_frame;
    uint64_t disabled_workarounds;
 };
 

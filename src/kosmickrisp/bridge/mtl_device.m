@@ -63,6 +63,29 @@ mtl_start_gpu_capture(mtl_device *mtl_dev_handle, const char *directory)
    }
 }
 
+/* A capture of the device into the .gputrace at path; false when Metal
+ * refuses it (the process did not start with MTL_CAPTURE_ENABLED=1). */
+bool
+mtl_start_gpu_capture_to(mtl_device *mtl_dev_handle, const char *path)
+{
+   @autoreleasepool {
+      MTLCaptureManager *captureMgr = [MTLCaptureManager sharedCaptureManager];
+      if (![captureMgr supportsDestination: MTLCaptureDestinationGPUTraceDocument])
+         return false;
+      MTLCaptureDescriptor *captureDesc = [[MTLCaptureDescriptor new] autorelease];
+      captureDesc.captureObject = (id<MTLDevice>)mtl_dev_handle;
+      captureDesc.destination = MTLCaptureDestinationGPUTraceDocument;
+      captureDesc.outputURL = [NSURL fileURLWithPath: [NSString stringWithUTF8String: path]];
+      NSError *err = nil;
+      if (![captureMgr startCaptureWithDescriptor:captureDesc error:&err]) {
+         fprintf(stderr, "[kk] GPU capture refused (error %li): %s\n",
+                 (long)err.code, err.localizedDescription.UTF8String);
+         return false;
+      }
+      return true;
+   }
+}
+
 void
 mtl_stop_gpu_capture()
 {

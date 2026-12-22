@@ -19,6 +19,12 @@ mtl_start_gpu_capture(mtl_device *mtl_dev_handle, const char *directory)
 {
 }
 
+bool
+mtl_start_gpu_capture_to(mtl_device *mtl_dev_handle, const char *path)
+{
+   return false;
+}
+
 void
 mtl_stop_gpu_capture(void)
 {

@@ -21,6 +21,7 @@ mtl_device *mtl_device_create(void);
 
 /* Device operations */
 void mtl_start_gpu_capture(mtl_device *mtl_dev_handle, const char *directory);
+bool mtl_start_gpu_capture_to(mtl_device *mtl_dev_handle, const char *path);
 void mtl_stop_gpu_capture(void);
 
 /* Device feature query */

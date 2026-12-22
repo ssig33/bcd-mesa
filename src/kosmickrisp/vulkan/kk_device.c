@@ -351,7 +351,8 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
    if (result != VK_SUCCESS)
       goto fail_sampler_heap;
 
-   if (pdev->settings.gpu_capture_enabled) {
+   if (pdev->settings.gpu_capture_enabled &&
+       !pdev->settings.gpu_capture_frame) {
       const char *capture_directory =
          debug_get_option("MESA_KK_GPU_CAPTURE_DIRECTORY", NULL);
       mtl_start_gpu_capture(dev->mtl_handle, capture_directory);
@@ -399,8 +400,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 
    /* End capture before we start releasing resources. Otherwise, Metal capture
     * may run into issues. */
-   if (pdev->settings.gpu_capture_enabled) {
+   if (pdev->settings.gpu_capture_enabled &&
+       (!pdev->settings.gpu_capture_frame || dev->queue.capturing)) {
       mtl_stop_gpu_capture();
+      dev->queue.capturing = false;
    }
 
    /* Meta first since it may destroy Vulkan objects */

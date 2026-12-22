@@ -8,6 +8,8 @@
 #include "kk_queue.h"
 
 #include <stdio.h>
+#include <time.h>
+#include "util/u_debug.h"
 #include "kk_buffer.h"
 #include "kk_cmd_buffer.h"
 #include "kk_device.h"
@@ -182,6 +184,42 @@ unlock:
    return result;
 }
 
+/* MESA_KK_GPU_CAPTURE_FRAME=N: capture the work of one frame, from the
+ * submit after present N-1 to present N, into
+ * MESA_KK_GPU_CAPTURE_DIRECTORY (the current directory when unset), as
+ * DXMT's DXMT_CAPTURE_FRAME does. A whole-life capture of a game is too large
+ * to keep. Metal allows it only in a process started with
+ * MTL_CAPTURE_ENABLED=1. */
+static void
+kk_queue_capture_frame(struct kk_queue *queue, bool presented)
+{
+   struct kk_device *dev = kk_queue_device(queue);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+   uint32_t frame = pdev->settings.gpu_capture_frame;
+
+   if (!frame)
+      return;
+   if (presented)
+      queue->presents++;
+   if (!queue->capturing && queue->presents == frame - 1u && !presented) {
+      const char *dir = debug_get_option("MESA_KK_GPU_CAPTURE_DIRECTORY", ".");
+      char path[1024];
+      snprintf(path, sizeof(path), "%s/kk-frame%u-%ld.gputrace", dir, frame,
+               (long)time(NULL));
+      queue->capturing = mtl_start_gpu_capture_to(dev->mtl_handle, path);
+      if (queue->capturing)
+         fprintf(stderr, "[kk] frame %u: A new capture will be saved to %s\n", frame, path);
+      else
+         fprintf(stderr, "[kk] frame %u: capture refused (%s)\n", frame, path);
+      fflush(stderr);
+   } else if (queue->capturing && queue->presents == frame) {
+      mtl_stop_gpu_capture();
+      queue->capturing = false;
+      fprintf(stderr, "[kk] frame %u: capture ended\n", frame);
+      fflush(stderr);
+   }
+}
+
 static VkResult
 kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
 {
@@ -190,6 +228,8 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
 
    if (vk_queue_is_lost(&queue->vk))
       return VK_ERROR_DEVICE_LOST;
+
+   kk_queue_capture_frame(queue, false);
 
    for (struct vk_sync_wait *wait = submit->waits,
                             *end = submit->waits + submit->wait_count;
@@ -230,6 +270,7 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
                                            cmd_buffer->drawable);
          mtl_release(cmd_buffer->drawable);
          cmd_buffer->drawable = NULL;
+         kk_queue_capture_frame(queue, true);
       }
    }
 
