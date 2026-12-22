@@ -110,6 +110,7 @@ kk_files = files(
   'kk_shader.c',
   'kk_sync.h',
   'kk_sync.c',
+  'kk_opaque_fd.c',
   'kk_wsi.h',
   'kk_wsi.c',
 )

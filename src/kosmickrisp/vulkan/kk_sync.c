@@ -7,8 +7,13 @@
 #include "kk_sync.h"
 
 #include "kk_device.h"
+#include "kk_opaque_fd.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
+
+#include "vk_sync_binary.h"
+
+#include <unistd.h>
 
 static VkResult
 kk_timeline_init(struct vk_device *device, struct vk_sync *sync,
@@ -29,6 +34,8 @@ kk_timeline_finish(struct vk_device *device, struct vk_sync *sync)
 {
    struct kk_sync_timeline *timeline =
       container_of(sync, struct kk_sync_timeline, base);
+   if (kk_opaque_fd_enabled())
+      kk_ofd_forget(timeline);   /* madeira-bcd: handles it exported */
    mtl_release(timeline->mtl_handle);
 }
 
@@ -80,6 +87,95 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
       timeline->mtl_handle, wait_value, timeout_ms);
 
    return completed != 0 ? VK_SUCCESS : VK_TIMEOUT;
+}
+
+/* madeira-bcd: a timeline's payload is its MTLSharedEvent; an importer waits
+ * and signals the exporter's event. */
+VkResult
+kk_timeline_export_opaque_fd(struct vk_device *device, struct vk_sync *sync,
+                             int *fd)
+{
+   struct kk_sync_timeline *timeline =
+      container_of(sync, struct kk_sync_timeline, base);
+   int handle =
+      kk_ofd_export(KK_OFD_EVENT, timeline, timeline->mtl_handle, 0, NULL);
+
+   if (handle < 0)
+      return vk_error(device, VK_ERROR_TOO_MANY_OBJECTS);
+   *fd = handle;
+   return VK_SUCCESS;
+}
+
+VkResult
+kk_timeline_import_opaque_fd(struct vk_device *device, struct vk_sync *sync,
+                             int fd)
+{
+   struct kk_sync_timeline *timeline =
+      container_of(sync, struct kk_sync_timeline, base);
+   struct vk_sync_binary_shared *shared = NULL;
+   void *event;
+
+   if (!kk_ofd_lookup(fd, KK_OFD_EVENT, &event, NULL, &shared))
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   if (shared) {
+      /* a binary semaphore's payload cannot become a timeline */
+      vk_sync_binary_shared_unref(shared);
+      mtl_release(event);
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   }
+   kk_ofd_forget(timeline);
+   mtl_release(timeline->mtl_handle);
+   timeline->mtl_handle = event;
+   close(fd);
+   return VK_SUCCESS;
+}
+
+/* madeira-bcd: a binary's payload is its timeline's MTLSharedEvent and the
+ * shared next time point (vk_sync_binary.h), so a signal on one device and the
+ * wait on another count the same points. */
+VkResult
+kk_binary_export_opaque_fd(struct vk_device *device, struct vk_sync *sync,
+                           int *fd)
+{
+   struct vk_sync_binary *binary = container_of(sync, struct vk_sync_binary, sync);
+   struct kk_sync_timeline *timeline =
+      container_of(&binary->timeline, struct kk_sync_timeline, base);
+   struct vk_sync_binary_shared *shared = vk_sync_binary_shared_get(binary);
+   int handle;
+
+   if (!shared)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+   handle =
+      kk_ofd_export(KK_OFD_EVENT, timeline, timeline->mtl_handle, 0, shared);
+   if (handle < 0)
+      return vk_error(device, VK_ERROR_TOO_MANY_OBJECTS);
+   *fd = handle;
+   return VK_SUCCESS;
+}
+
+VkResult
+kk_binary_import_opaque_fd(struct vk_device *device, struct vk_sync *sync,
+                           int fd)
+{
+   struct vk_sync_binary *binary = container_of(sync, struct vk_sync_binary, sync);
+   struct kk_sync_timeline *timeline =
+      container_of(&binary->timeline, struct kk_sync_timeline, base);
+   struct vk_sync_binary_shared *shared = NULL;
+   void *event;
+
+   if (!kk_ofd_lookup(fd, KK_OFD_EVENT, &event, NULL, &shared))
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   if (!shared) {
+      /* a timeline's payload has no binary point */
+      mtl_release(event);
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   }
+   kk_ofd_forget(timeline);
+   mtl_release(timeline->mtl_handle);
+   timeline->mtl_handle = event;
+   vk_sync_binary_share(binary, shared);
+   close(fd);
+   return VK_SUCCESS;
 }
 
 const struct vk_sync_type kk_sync_type = {

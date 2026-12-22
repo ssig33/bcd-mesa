@@ -79,6 +79,9 @@ struct kk_physical_device {
 
    // Emulated binary sync type
    struct vk_sync_binary_type sync_binary_type;
+   /* madeira-bcd: kk_sync_type with opaque fd import/export
+    * (MADEIRA_KK_OPAQUE_FD=1, kk_opaque_fd.h) */
+   struct vk_sync_type sync_timeline_type;
    const struct vk_sync_type *sync_types[3];
 
    struct kk_queue_family queue_families[3];

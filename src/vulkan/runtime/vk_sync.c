@@ -35,6 +35,7 @@
 #include "vk_log.h"
 #include "vk_physical_device.h"
 #include "vk_sync_binary.h"
+#include "util/u_atomic.h"
 #include "vk_sync_dummy.h"
 #include "vk_sync_timeline.h"
 
@@ -612,7 +613,7 @@ vk_sync_wait_unwrap(struct vk_device *device,
    struct vk_sync_binary *binary = vk_sync_as_binary(wait->sync);
    if (binary) {
       wait->sync = &binary->timeline;
-      wait->wait_value = binary->next_point;
+      wait->wait_value = p_atomic_read(vk_sync_binary_point(binary));
    }
 
    if (vk_sync_type_is_dummy(wait->sync->type)) {
@@ -663,7 +664,7 @@ vk_sync_signal_unwrap(struct vk_device *device,
    struct vk_sync_binary *binary = vk_sync_as_binary(signal->sync);
    if (binary) {
       signal->sync = &binary->timeline;
-      signal->signal_value = ++binary->next_point;
+      signal->signal_value = p_atomic_inc_return(vk_sync_binary_point(binary));
    }
 
    assert(!vk_sync_type_is_dummy(signal->sync->type));

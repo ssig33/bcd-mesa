@@ -233,6 +233,13 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
    layout->linear = image->tiling != VK_IMAGE_TILING_OPTIMAL;
    layout->optimized_layout = kk_image_layout_can_optimize(
       pdev, image->usage, image->tiling, image->create_flags, format);
+   /* madeira-bcd: an image on memory shared through an opaque fd is placed in
+    * the same MTLHeap by another device with other usage flags (Zink's GL
+    * texture over X-Plane's Vulkan image); without Apple's lossless
+    * compression the layout depends only on the format and size. */
+   if (image->external_handle_types &
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
+      layout->optimized_layout = false;
    layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
       image->usage, image->create_flags, views_keep_layout,
       supported_format->atomic);

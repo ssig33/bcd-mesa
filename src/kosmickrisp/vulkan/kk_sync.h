@@ -20,4 +20,15 @@ struct kk_sync_timeline {
 
 extern const struct vk_sync_type kk_sync_type;
 
+/* madeira-bcd: opaque fd semaphores inside one process (kk_opaque_fd.h), set
+ * on the physical device's copies of the types with MADEIRA_KK_OPAQUE_FD=1. */
+VkResult kk_timeline_export_opaque_fd(struct vk_device *device,
+                                      struct vk_sync *sync, int *fd);
+VkResult kk_timeline_import_opaque_fd(struct vk_device *device,
+                                      struct vk_sync *sync, int fd);
+VkResult kk_binary_export_opaque_fd(struct vk_device *device,
+                                    struct vk_sync *sync, int *fd);
+VkResult kk_binary_import_opaque_fd(struct vk_device *device,
+                                    struct vk_sync *sync, int fd);
+
 #endif

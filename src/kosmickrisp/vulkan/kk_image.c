@@ -12,6 +12,7 @@
 #include "kk_device_memory.h"
 #include "kk_entrypoints.h"
 #include "kk_format.h"
+#include "kk_opaque_fd.h"
 #include "kk_physical_device.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
@@ -399,6 +400,12 @@ kk_GetPhysicalDeviceImageFormatProperties2(
       switch (external_info->handleType) {
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
          ext_mem_props = &kk_mtlheap_mem_props;
+         break;
+      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:   /* madeira-bcd */
+         if (!kk_opaque_fd_enabled())
+            return vk_errorf(pdev, VK_ERROR_FORMAT_NOT_SUPPORTED,
+                             "opaque fd memory needs MADEIRA_KK_OPAQUE_FD=1");
+         ext_mem_props = &kk_opaque_fd_mem_props;
          break;
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT:
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT: {

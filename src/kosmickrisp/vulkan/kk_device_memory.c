@@ -9,6 +9,7 @@
 
 #include "kk_device.h"
 #include "kk_entrypoints.h"
+#include "kk_opaque_fd.h"
 #include "kk_physical_device.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
@@ -20,6 +21,7 @@
 
 #include <inttypes.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 /* Supports mtlheap only */
 const VkExternalMemoryProperties kk_mtlheap_mem_props = {
@@ -28,6 +30,15 @@ const VkExternalMemoryProperties kk_mtlheap_mem_props = {
    .exportFromImportedHandleTypes =
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
    .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
+};
+
+/* madeira-bcd: an opaque fd names the memory's MTLHeap inside this process
+ * (kk_opaque_fd.h); only with MADEIRA_KK_OPAQUE_FD=1. */
+const VkExternalMemoryProperties kk_opaque_fd_mem_props = {
+   .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+                             VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+   .exportFromImportedHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+   .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
 };
 
 const VkExternalMemoryProperties kk_host_mem_props = {
@@ -96,6 +107,17 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
       pAllocateInfo->pNext, IMPORT_MEMORY_METAL_HANDLE_INFO_EXT);
    const VkImportMemoryHostPointerInfoEXT *host_info = vk_find_struct_const(
       pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
+   /* madeira-bcd: an opaque fd of kk_opaque_fd.h names an MTLHeap, imported
+    * as VkImportMemoryMetalHandleInfoEXT does. */
+   const VkImportMemoryFdInfoKHR *fd_info = vk_find_struct_const(
+      pAllocateInfo->pNext, IMPORT_MEMORY_FD_INFO_KHR);
+   void *ofd_heap = NULL;
+   if (fd_info && fd_info->handleType ==
+                     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT) {
+      if (!kk_opaque_fd_enabled() ||
+          !kk_ofd_lookup(fd_info->fd, KK_OFD_HEAP, &ofd_heap, NULL, NULL))
+         return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   }
 
    // TODO_KOSMICKRISP Do the actual memory allocation with alignment requirements
    uint32_t alignment = (1ULL << 12);
@@ -105,26 +127,32 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
 
    mem = vk_device_memory_create(&dev->vk, pAllocateInfo, pAllocator,
                                  sizeof(*mem));
-   if (!mem)
+   if (!mem) {
+      if (ofd_heap)
+         mtl_release(ofd_heap);
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   }
 
-   bool import_metal = metal_info && metal_info->handleType;
+   bool import_metal = (metal_info && metal_info->handleType) || ofd_heap;
    bool import_host = host_info && host_info->handleType;
 
    if (import_metal || import_host) {
       mem->bo = CALLOC_STRUCT(kk_bo);
       if (!mem->bo) {
+         if (ofd_heap)
+            mtl_release(ofd_heap);
          result = vk_errorf(&dev->vk.base, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
          goto fail_alloc;
       }
 
       if (import_metal) {
-         assert(metal_info->handleType ==
-                VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
+         assert(ofd_heap || metal_info->handleType ==
+                               VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
 
          /* We only support heaps since that's the backing for all our memory
-          * and simplifies implementation */
-         mem->bo->mtl_handle = mtl_retain(metal_info->handle);
+          * and simplifies implementation (an opaque fd's heap is already
+          * retained by kk_ofd_lookup) */
+         mem->bo->mtl_handle = ofd_heap ? ofd_heap : mtl_retain(metal_info->handle);
          mem->bo->map =
             mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
          mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
@@ -149,6 +177,10 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
 
    *pMem = kk_device_memory_to_handle(mem);
 
+   /* A successful import takes the fd (VkImportMemoryFdInfoKHR). */
+   if (ofd_heap)
+      close(fd_info->fd);
+
    return VK_SUCCESS;
 
 fail_alloc:
@@ -169,6 +201,9 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
    /* According to spec, memory is implicitly unmapped upon free */
    if (mem->map)
       kk_bo_unmap(dev, mem->bo, mem->map, false);
+
+   if (kk_opaque_fd_enabled())
+      kk_ofd_forget(mem->bo);   /* madeira-bcd: handles it exported */
 
    kk_destroy_bo(dev, mem->bo);
 
@@ -308,6 +343,38 @@ kk_GetMemoryMetalHandleEXT(
    return VK_SUCCESS;
 }
 #endif /* VK_USE_PLATFORM_METAL_EXT */
+
+/* madeira-bcd: VK_KHR_external_memory_fd's opaque fd (kk_opaque_fd.h). */
+VKAPI_ATTR VkResult VKAPI_CALL
+kk_GetMemoryFdKHR(VkDevice device, const VkMemoryGetFdInfoKHR *pGetFdInfo,
+                  int *pFd)
+{
+   VK_FROM_HANDLE(kk_device, dev, device);
+   VK_FROM_HANDLE(kk_device_memory, mem, pGetFdInfo->memory);
+
+   if (pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+       !mem->bo->mtl_handle)
+      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+
+   int fd = kk_ofd_export(KK_OFD_HEAP, mem->bo, mem->bo->mtl_handle,
+                          mem->vk.size, NULL);
+   if (fd < 0)
+      return vk_error(dev, VK_ERROR_TOO_MANY_OBJECTS);
+   *pFd = fd;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+kk_GetMemoryFdPropertiesKHR(VkDevice device,
+                            VkExternalMemoryHandleTypeFlagBits handleType,
+                            int fd,
+                            VkMemoryFdPropertiesKHR *pMemoryFdProperties)
+{
+   VK_FROM_HANDLE(kk_device, dev, device);
+
+   /* The spec forbids asking this for an opaque fd. */
+   return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+}
 
 VKAPI_ATTR uint64_t VKAPI_CALL
 kk_GetDeviceMemoryOpaqueCaptureAddress(

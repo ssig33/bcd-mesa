@@ -45,13 +45,52 @@ vk_sync_binary_get_type(const struct vk_sync_type *timeline_type);
  * point), fences and semaphores created from this type cannot support any of
  * the sharing APIs.
  */
+struct vk_sync_binary_shared;
+
 struct vk_sync_binary {
    struct vk_sync sync;
 
    uint64_t next_point;
 
+   /* madeira-bcd: a payload shared through an opaque fd inside one process
+    * (kosmickrisp's kk_opaque_fd.c): every vk_sync_binary that exported or
+    * imported it counts its time points here instead of in next_point, so a
+    * signal on one device and the wait on another agree. NULL otherwise.
+    */
+   struct vk_sync_binary_shared *shared;
+
    struct vk_sync timeline;
 };
+
+/* madeira-bcd: the next time point of a shared binary payload and the number of
+ * vk_sync_binary objects (and opaque fd tokens) that hold it. */
+struct vk_sync_binary_shared {
+   uint64_t point;
+   uint32_t refs;
+};
+
+/* The next time point of a binary sync: its own, or the shared payload's. */
+static inline uint64_t *
+vk_sync_binary_point(struct vk_sync_binary *binary)
+{
+   return binary->shared ? &binary->shared->point : &binary->next_point;
+}
+
+/* madeira-bcd: the binary's shared payload, made from its own point the first
+ * time (the binary holds one reference). */
+struct vk_sync_binary_shared *
+vk_sync_binary_shared_get(struct vk_sync_binary *binary);
+
+/* madeira-bcd: count one more holder of a shared payload. */
+void vk_sync_binary_shared_ref(struct vk_sync_binary_shared *shared);
+
+/* madeira-bcd: drop one holder; the last one frees it. */
+void vk_sync_binary_shared_unref(struct vk_sync_binary_shared *shared);
+
+/* madeira-bcd: make the binary use a shared payload; takes over one reference
+ * the caller holds and drops the binary's previous one. */
+void vk_sync_binary_share(struct vk_sync_binary *binary,
+                          struct vk_sync_binary_shared *shared);
 
 VkResult vk_sync_binary_init(struct vk_device *device,
                              struct vk_sync *sync,

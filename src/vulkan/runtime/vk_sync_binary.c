@@ -25,6 +25,9 @@
 
 #include "vk_util.h"
 #include "util/os_time.h"
+#include "util/u_atomic.h"
+
+#include <stdlib.h>
 
 static struct vk_sync_binary *
 to_vk_sync_binary(struct vk_sync *sync)
@@ -47,6 +50,7 @@ vk_sync_binary_init(struct vk_device *device,
    assert(!(sync->flags & VK_SYNC_IS_TIMELINE));
 
    binary->next_point = (initial_value == 0);
+   binary->shared = NULL;
 
    return vk_sync_init(device, &binary->timeline, btype->timeline_type,
                        VK_SYNC_IS_TIMELINE, 0 /* initial_value */);
@@ -59,6 +63,47 @@ vk_sync_binary_finish(struct vk_device *device,
    struct vk_sync_binary *binary = to_vk_sync_binary(sync);
 
    vk_sync_finish(device, &binary->timeline);
+   if (binary->shared)
+      vk_sync_binary_shared_unref(binary->shared);
+   binary->shared = NULL;
+}
+
+struct vk_sync_binary_shared *
+vk_sync_binary_shared_get(struct vk_sync_binary *binary)
+{
+   if (!binary->shared) {
+      struct vk_sync_binary_shared *shared = calloc(1, sizeof(*shared));
+      if (!shared)
+         return NULL;
+      shared->point = binary->next_point;
+      shared->refs = 1;
+      binary->shared = shared;
+   }
+   return binary->shared;
+}
+
+void
+vk_sync_binary_shared_ref(struct vk_sync_binary_shared *shared)
+{
+   p_atomic_inc(&shared->refs);
+}
+
+void
+vk_sync_binary_shared_unref(struct vk_sync_binary_shared *shared)
+{
+   if (p_atomic_dec_zero(&shared->refs))
+      free(shared);
+}
+
+void
+vk_sync_binary_share(struct vk_sync_binary *binary,
+                     struct vk_sync_binary_shared *shared)
+{
+   struct vk_sync_binary_shared *old = binary->shared;
+
+   binary->shared = shared;
+   if (old)
+      vk_sync_binary_shared_unref(old);
 }
 
 static VkResult
@@ -67,7 +112,7 @@ vk_sync_binary_reset(struct vk_device *device,
 {
    struct vk_sync_binary *binary = to_vk_sync_binary(sync);
 
-   binary->next_point++;
+   p_atomic_inc(vk_sync_binary_point(binary));
 
    return VK_SUCCESS;
 }
@@ -81,7 +126,8 @@ vk_sync_binary_signal(struct vk_device *device,
 
    assert(value == 0);
 
-   return vk_sync_signal(device, &binary->timeline, binary->next_point);
+   return vk_sync_signal(device, &binary->timeline,
+                         p_atomic_read(vk_sync_binary_point(binary)));
 }
 
 static VkResult
@@ -102,7 +148,7 @@ vk_sync_binary_wait_many(struct vk_device *device,
       timeline_waits[i] = (struct vk_sync_wait) {
          .sync = &binary->timeline,
          .stage_mask = waits[i].stage_mask,
-         .wait_value = binary->next_point,
+         .wait_value = p_atomic_read(vk_sync_binary_point(binary)),
       };
    }
 
@@ -131,7 +177,8 @@ vk_sync_binary_export_sync_file(struct vk_device *device,
    VkResult result;
    struct vk_sync_binary *binary = to_vk_sync_binary(sync);
 
-   result = vk_sync_wait(device, &binary->timeline, binary->next_point, 0,
+   result = vk_sync_wait(device, &binary->timeline,
+                         p_atomic_read(vk_sync_binary_point(binary)), 0,
                          OS_TIMEOUT_INFINITE);
    *pFd = -1;
    return result;

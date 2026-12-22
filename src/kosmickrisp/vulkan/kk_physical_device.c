@@ -7,6 +7,8 @@
 
 #include "kk_physical_device.h"
 
+#include "kk_opaque_fd.h"
+
 #include "kk_debug.h"
 #include "kk_entrypoints.h"
 #include "kk_image.h"
@@ -238,6 +240,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .GOOGLE_user_type = true,
       .KHR_external_fence_fd = true,
       .KHR_external_semaphore_fd = true,
+      /* madeira-bcd: in-process opaque fds (kk_opaque_fd.h) */
+      .KHR_external_memory_fd = kk_opaque_fd_enabled(),
 
       .AMD_shader_image_load_store_lod = true,
       .AMD_buffer_marker = true,
@@ -1276,9 +1280,23 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
    };
    assert(pdev->queue_family_count <= ARRAY_SIZE(pdev->queue_families));
 
-   pdev->sync_binary_type = vk_sync_binary_get_type(&kk_sync_type);
+   /* madeira-bcd: with MADEIRA_KK_OPAQUE_FD=1 the semaphores share their
+    * payload through an opaque fd (kk_opaque_fd.h); otherwise the same types
+    * as before. */
+   const struct vk_sync_type *timeline_type = &kk_sync_type;
+   if (kk_opaque_fd_enabled()) {
+      pdev->sync_timeline_type = kk_sync_type;
+      pdev->sync_timeline_type.import_opaque_fd = kk_timeline_import_opaque_fd;
+      pdev->sync_timeline_type.export_opaque_fd = kk_timeline_export_opaque_fd;
+      timeline_type = &pdev->sync_timeline_type;
+   }
+   pdev->sync_binary_type = vk_sync_binary_get_type(timeline_type);
+   if (kk_opaque_fd_enabled()) {
+      pdev->sync_binary_type.sync.import_opaque_fd = kk_binary_import_opaque_fd;
+      pdev->sync_binary_type.sync.export_opaque_fd = kk_binary_export_opaque_fd;
+   }
    unsigned st_idx = 0;
-   pdev->sync_types[st_idx++] = &kk_sync_type;
+   pdev->sync_types[st_idx++] = timeline_type;
    pdev->sync_types[st_idx++] = &pdev->sync_binary_type.sync;
    pdev->sync_types[st_idx++] = NULL;
    assert(st_idx <= ARRAY_SIZE(pdev->sync_types));
