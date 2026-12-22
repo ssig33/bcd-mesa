@@ -7,6 +7,8 @@
 
 #include "kk_buffer_view.h"
 
+#include <stdio.h>
+
 #include "util/format/u_format.h"
 
 #include "kk_buffer.h"
@@ -67,6 +69,28 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
 
    enum pipe_format p_format = vk_format_to_pipe_format(view->vk.format);
    const struct kk_va_format *supported_format = kk_get_va_format(p_format);
+
+   /* Playport (PLA-452): a format with no texel-buffer support has no entry,
+    * and the Vulkan spec makes such a view the application's error. The
+    * Witcher 3's D3D12 renderer made one through vkd3d-proton and the NULL
+    * entry was read here; name it and refuse it instead. */
+   if (!supported_format) {
+      static unsigned refused;
+      if (refused++ < 16)
+         fprintf(stderr,
+                 "[kk-bufview] refused VkFormat %d (%s): no texel buffer format; "
+                 "offset=%llu range=%llu elements=%llu buffer usage=0x%llx "
+                 "features=0x%llx\n",
+                 (int)view->vk.format, util_format_name(p_format),
+                 (unsigned long long)view->vk.offset,
+                 (unsigned long long)view->vk.range,
+                 (unsigned long long)view->vk.elements,
+                 (unsigned long long)view->vk.buffer->usage,
+                 (unsigned long long)kk_get_buffer_format_features(
+                    kk_device_physical(dev), view->vk.format));
+      vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
+      return vk_error(dev, VK_ERROR_FORMAT_NOT_SUPPORTED);
+   }
 
    /* If we reached here, we support reading at least */
    enum mtl_texture_usage usage = MTL_TEXTURE_USAGE_SHADER_READ;
