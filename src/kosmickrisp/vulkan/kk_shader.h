@@ -140,6 +140,11 @@ struct kk_pipeline_handles {
          /* The geometry shader, run as compute after pre_render. Its
           * rasterization half is the render pipeline's vertex function. */
          mtl_compute_pipeline_state *gs;
+         /* poly's geometry count shader (NULL if the counts are static) and
+          * pre-GS program (transform feedback offsets and query counters),
+          * run between pre_render and gs. */
+         mtl_compute_pipeline_state *gs_count;
+         mtl_compute_pipeline_state *gs_pre;
          mtl_depth_stencil_state *ds_handle;
          uint32_t pre_render_count;
       } gfx;
@@ -163,6 +168,10 @@ struct kk_shader {
    /* The geometry shader itself, lowered to compute by poly. Set in geometry
     * shaders and in vertex shaders of pipelines with a geometry shader. */
    struct msl_compile_data gs_main;
+   /* Its count shader (code NULL when poly counts statically) and pre-GS
+    * program, set like gs_main. */
+   struct msl_compile_data gs_count;
+   struct msl_compile_data gs_pre;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,

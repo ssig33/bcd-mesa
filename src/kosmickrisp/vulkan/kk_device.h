@@ -103,7 +103,17 @@ struct kk_device {
    /* Geomtry heap */
    struct kk_bo *heap;
    util_once_flag heap_init_once;
+
+   /* Two pages for geometry and transform feedback emulation: a zero page
+    * that is only ever read (the offset of an unbound transform feedback
+    * buffer) and a scratch page that absorbs writes nobody reads (counters of
+    * inactive queries, and poly's ro_to_rw of the zero page). */
+   struct kk_bo *sink_bo;
+   uint64_t zero_page_addr;
+   uint64_t scratch_page_addr;
 };
+
+#define KK_SINK_PAGE_SIZE 16384u
 
 VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
 

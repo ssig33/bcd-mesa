@@ -117,6 +117,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_texel_buffer_alignment = true,
       .EXT_texture_compression_astc_hdr = true,
       .EXT_tooling_info = true,
+      .EXT_transform_feedback = true,
       .EXT_ycbcr_2plane_444_formats = true,
 
       /* Vulkan 1.4 */
@@ -235,6 +236,8 @@ kk_get_device_features(
       .fullDrawIndexUint32 = true,
       .fillModeNonSolid = true,
       .geometryShader = true,
+      .geometryStreams = true,
+      .transformFeedback = true,
       .imageCubeArray = true,
       .independentBlend = true,
       .inheritedQueries = true,

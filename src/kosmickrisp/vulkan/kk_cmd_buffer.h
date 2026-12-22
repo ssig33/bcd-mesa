@@ -98,6 +98,15 @@ struct kk_per_draw_data {
 
    /* KK_POINT_FILL_* bits, for VK_POLYGON_MODE_POINT emulation */
    uint32_t point_fill_cull;
+
+   /* The vertex stream rasterized when a geometry shader writes several */
+   uint32_t rasterization_stream;
+   uint32_t pad;
+
+   /* kk_device::zero_page_addr and scratch_page_addr, for poly's sink
+    * addresses in geometry and transform feedback emulation */
+   uint64_t zero_page;
+   uint64_t scratch_page;
 };
 
 struct kk_attachment {
@@ -182,6 +191,20 @@ struct kk_graphics_state {
    struct {
       struct kk_addr_range addr_range[KK_MAX_VBUFS];
    } vb;
+
+   /* Transform feedback state */
+   struct {
+      /* Bound buffers */
+      struct kk_addr_range buffers[4];
+      /* Between vkCmdBeginTransformFeedbackEXT and vkCmdEndTransformFeedbackEXT */
+      bool enabled;
+      /* Four uint32 byte offsets into the buffers, allocated once per command
+       * buffer and carried through counter buffers across Begin/End. */
+      uint64_t offsets;
+      /* Report address of the active VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT
+       * query of each stream, or 0 */
+      uint64_t query[4];
+   } xfb;
 
    /* Tessellation state */
    struct {

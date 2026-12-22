@@ -314,9 +314,17 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
       dev->has_queue = true;
    }
 
-   result = kk_device_init_meta(dev);
+   result = kk_alloc_bo(dev, &dev->vk.base, 2u * KK_SINK_PAGE_SIZE, 0,
+                        &dev->sink_bo);
    if (result != VK_SUCCESS)
       goto fail_mem_cache;
+   memset(dev->sink_bo->cpu, 0, 2u * KK_SINK_PAGE_SIZE);
+   dev->zero_page_addr = dev->sink_bo->gpu;
+   dev->scratch_page_addr = dev->sink_bo->gpu + KK_SINK_PAGE_SIZE;
+
+   result = kk_device_init_meta(dev);
+   if (result != VK_SUCCESS)
+      goto fail_sink;
 
    result = kk_query_table_init(dev, &dev->occlusion_queries,
                                 KK_MAX_OCCLUSION_QUERIES);
@@ -347,6 +355,8 @@ fail_query_table:
    kk_query_table_finish(dev, &dev->occlusion_queries);
 fail_meta:
    kk_device_finish_meta(dev);
+fail_sink:
+   kk_destroy_bo(dev, dev->sink_bo);
 fail_mem_cache:
    if (dev->has_queue) {
       kk_queue_finish(dev, &dev->queue);
@@ -388,6 +398,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    /* Geometry heap */
    if (dev->heap)
       kk_destroy_bo(dev, dev->heap);
+   kk_destroy_bo(dev, dev->sink_bo);
 
    if (dev->has_queue) {
       kk_queue_finish(dev, &dev->queue);
