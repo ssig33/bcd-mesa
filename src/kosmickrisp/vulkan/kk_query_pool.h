@@ -12,11 +12,17 @@
 
 #include "vulkan/runtime/vk_query_pool.h"
 
+/* The most entries one Metal timestamp counter heap may have on iOS (the
+ * A19's limit is 4096); a larger pool is split over several heaps. */
+#define KK_TS_HEAP_ENTRIES 4096
+
 struct kk_ts_state {
-   /* Metal 4 counter heap backing VK_QUERY_TYPE_TIMESTAMP pools. Timestamps are
-    * sampled into this heap and later resolved into `bo` (see kk_query_pool.c).
+   /* Metal 4 counter heaps backing VK_QUERY_TYPE_TIMESTAMP pools, query q in
+    * heaps[q / KK_TS_HEAP_ENTRIES] at q % KK_TS_HEAP_ENTRIES. Timestamps are
+    * sampled into them and later resolved into `bo` (see kk_query_pool.c).
     * NULL for non-timestamp pools. */
-   mtl_counter_heap *heap;
+   mtl_counter_heap **heaps;
+   uint32_t heap_count;
 };
 
 struct kk_oq_state {
