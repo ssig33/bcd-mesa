@@ -616,6 +616,12 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
       alu_src_to_msl(ctx, instr, 0);
       break;
    case nir_op_mov:
+   /* fcanonicalize flushes denormals only under a flush-to-zero float mode,
+    * and nir_opt_algebraic removes it in every other shader. KosmicKrisp
+    * reports no flush-to-zero mode, so a shader that declares one anyway
+    * (spirv_to_nir accepts it with a warning) gets its source unchanged:
+    * Metal has no canonicalize. */
+   case nir_op_fcanonicalize:
       alu_src_to_msl(ctx, instr, 0);
       break;
    case nir_op_b2f32:
@@ -634,7 +640,9 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
       alu_src_to_msl(ctx, instr, 2);
       break;
    default:
-      P(ctx, "ALU %s", nir_op_infos[instr->op].name);
+      /* Not valid MSL, so the library fails to compile and the pipeline
+       * fails to build, as with an unknown intrinsic. */
+      P(ctx, "Unknown ALU %s", nir_op_infos[instr->op].name);
    }
 }
 
