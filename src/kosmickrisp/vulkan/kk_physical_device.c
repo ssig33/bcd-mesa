@@ -30,6 +30,8 @@
 #include "vk_drm_syncobj.h"
 #include "vk_shader_module.h"
 
+#include <string.h>
+
 #if DETECT_OS_APPLE
 #include <TargetConditionals.h>
 #endif
@@ -62,6 +64,13 @@ kk_get_device_extensions(const struct kk_instance *instance,
                          const struct kk_physical_device *pdev,
                          struct vk_device_extension_table *ext)
 {
+   /* Custom border colours are experimental, except for Zink: OpenGL's
+    * GL_CLAMP_TO_BORDER needs them, and they read back right there.
+    */
+   const char *engine = instance->vk.app_info.engine_name;
+   const bool custom_border = KK_EXPERIMENTAL(CUSTOM_BORDER) ||
+                              (engine && !strcmp(engine, "mesa zink"));
+
    *ext = (struct vk_device_extension_table){
       /* Vulkan 1.1 */
       .KHR_16bit_storage = true,
@@ -189,10 +198,10 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_attachment_feedback_loop_layout = true,
       .EXT_attachment_feedback_loop_dynamic_state = true,
       .EXT_blend_operation_advanced = true,
-      .EXT_border_color_swizzle = KK_EXPERIMENTAL(CUSTOM_BORDER),
+      .EXT_border_color_swizzle = custom_border,
       .EXT_calibrated_timestamps = true,
       .EXT_conditional_rendering = true,
-      .EXT_custom_border_color = KK_EXPERIMENTAL(CUSTOM_BORDER),
+      .EXT_custom_border_color = custom_border,
       .EXT_custom_resolve = true,
       .EXT_debug_marker = true,
       .EXT_depth_clip_control = true,
